@@ -17,3 +17,7 @@ cp -r <repo>/tableau-development <repo>/tableau-hyper-extract-builder <your-proj
 ```
 
 Each skill lists its Python dependencies in its own `requirements.txt`.
+
+## License
+
+[MIT](LICENSE). The bundled Tableau workbook schema in `tableau-development/assets/schemas/` is Apache-2.0; see its [NOTICE](tableau-development/assets/schemas/NOTICE.md).
