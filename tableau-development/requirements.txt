@@ -1,0 +1,3 @@
+lxml>=4.9
+# Only for the offline test suite (builds a synthetic .hyper extract); the skill itself does not need it:
+tableauhyperapi

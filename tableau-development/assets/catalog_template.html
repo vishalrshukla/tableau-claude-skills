@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KPI &amp; Analysis Catalog</title>
+<style>
+:root {
+  --bg: #f6f7f9; --card: #ffffff; --ink: #1c2430; --muted: #5b6675; --line: #dfe3e9;
+  --accent: #1f5fbf; --accent-ink: #ffffff; --accent-soft: #e8f0fc;
+  --good: #1d7a46; --good-soft: #e5f4ec; --warn: #8a5a00; --warn-soft: #fdf1d9;
+  --code: #eef1f5; --shadow: 0 1px 2px rgba(20,30,50,.06);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161c; --card: #1a2029; --ink: #e6eaf0; --muted: #98a3b3; --line: #2c3542;
+    --accent: #6ea8fe; --accent-ink: #0b1220; --accent-soft: #1b2b45;
+    --good: #66c690; --good-soft: #173323; --warn: #f0c060; --warn-soft: #3a2e12;
+    --code: #232b37; --shadow: none;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161c; --card: #1a2029; --ink: #e6eaf0; --muted: #98a3b3; --line: #2c3542;
+  --accent: #6ea8fe; --accent-ink: #0b1220; --accent-soft: #1b2b45;
+  --good: #66c690; --good-soft: #173323; --warn: #f0c060; --warn-soft: #3a2e12;
+  --code: #232b37; --shadow: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 24px 16px 120px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 18px; margin: 32px 0 4px; display: flex; gap: 10px; align-items: center; }
+h2 .step { background: var(--accent); color: var(--accent-ink); border-radius: 50%; width: 26px; height: 26px; display: inline-grid; place-items: center; font-size: 14px; flex: none; }
+.sub { color: var(--muted); margin: 0 0 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.chip { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; font-size: 13px; color: var(--muted); }
+.chip b { color: var(--ink); }
+.callout { border: 1px solid var(--line); border-left: 4px solid var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
+.howto { background: var(--accent-soft); border-radius: 10px; padding: 12px 16px; margin: 16px 0 0; }
+.howto ol { margin: 4px 0 0 18px; padding: 0; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; }
+input[type=search], input[type=number], select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+input[type=search] { flex: 1 1 220px; min-width: 0; }
+input[type=number] { width: 4.5em; }
+button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 6px 12px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.kpis { display: grid; gap: 10px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
+.kpi.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.kpi-head { display: flex; gap: 10px; align-items: flex-start; }
+.kpi-head input[type=checkbox] { margin-top: 5px; width: 18px; height: 18px; flex: none; }
+.kpi-title { font-weight: 600; }
+.badge { display: inline-block; font-size: 12px; border-radius: 6px; padding: 1px 7px; margin-left: 6px; vertical-align: middle; background: var(--code); color: var(--muted); font-weight: 500; }
+.badge.id { font-family: ui-monospace, Consolas, monospace; }
+.desc { color: var(--muted); margin: 2px 0 0; font-size: 14px; }
+details.formula { margin-top: 6px; font-size: 13px; }
+details.formula summary { cursor: pointer; color: var(--muted); }
+code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: var(--code); border-radius: 6px; }
+pre { padding: 8px 10px; margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; }
+.note { font-size: 13px; color: var(--warn); margin-top: 6px; }
+.opts { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; margin: 10px 0 0 28px; font-size: 14px; }
+.kpi:not(.on) .opts { opacity: .5; }
+.opts label { display: inline-flex; gap: 6px; align-items: center; }
+.opts select { padding: 3px 6px; font-size: 13px; }
+.grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.pick { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; gap: 8px; align-items: flex-start; }
+.pick.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.pick input[type=checkbox] { margin-top: 4px; width: 17px; height: 17px; flex: none; }
+.pick .body { flex: 1; min-width: 0; }
+.pick .why { color: var(--muted); font-size: 12.5px; }
+.pick .extra { margin-top: 4px; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.tier-rec { background: var(--good-soft); color: var(--good); }
+table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 14px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--code); font-size: 12.5px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+.tablewrap { overflow-x: auto; }
+svg.ic { width: 16px; height: 16px; vertical-align: -3px; margin-right: 4px; stroke: currentColor; fill: none; stroke-width: 2; }
+footer.bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; justify-content: space-between; z-index: 5; }
+footer .sum { font-size: 14px; }
+footer .sum b { font-size: 16px; }
+footer .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.toast { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 6; }
+.toast.show { opacity: 1; }
+.empty { color: var(--muted); padding: 10px 0; }
+.small { font-size: 13px; color: var(--muted); }
+@media (max-width: 560px) { .opts { margin-left: 0; } h1 { font-size: 22px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>KPI &amp; analysis catalog</h1>
+    <p class="sub" id="dsline"></p>
+    <div class="chips" id="chips"></div>
+  </header>
+  <div id="warnings"></div>
+  <div class="howto">
+    <b>How this works</b>
+    <ol>
+      <li>Tick the KPIs you want, then the dimensions to compare them across and the date field for trends.</li>
+      <li>Check the summary at the bottom, then <b>Download selection</b> (or <b>Copy selection</b>).</li>
+      <li>Tell Claude the file is ready (or paste the copied text into the chat). Claude builds the Tableau workbook from it.</li>
+    </ol>
+  </div>
+
+  <h2><span class="step">1</span> Choose KPIs</h2>
+  <p class="sub" id="kpi-sub"></p>
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="Filter KPIs by name or definition" aria-label="Filter KPIs">
+    <button type="button" id="all">Select all shown</button>
+    <button type="button" id="none">Clear</button>
+  </div>
+  <div class="kpis" id="kpis"></div>
+
+  <h2><span class="step">2</span> Compare across dimensions</h2>
+  <p class="sub">Each selected KPI gets one bar chart per dimension you tick here, sorted high to low.</p>
+  <div class="grid" id="dims"></div>
+  <details id="ids-wrap" style="margin-top:10px"><summary class="small">Identifier columns (use when there is no descriptive name)</summary><div class="grid" id="ids" style="margin-top:8px"></div></details>
+
+  <h2><span class="step">3</span> Trend over time</h2>
+  <p class="sub">Each selected KPI gets one trend chart per date field you tick here, at the grain you choose.</p>
+  <div class="grid" id="dates"></div>
+
+  <h2><span class="step">4</span> What will be built</h2>
+  <p class="sub" id="plan-sub"></p>
+  <div class="tablewrap"><table id="plan"><thead><tr><th>KPI</th><th>Worksheet</th><th>Chart</th></tr></thead><tbody></tbody></table></div>
+
+  <h2 style="margin-top:32px">Chart choice, in short</h2>
+  <div class="small">
+    <p><b>Comparison:</b> horizontal bars sorted high to low. Length is the most accurate way to compare categories, and long labels stay readable.</p>
+    <p><b>Trend:</b> totals and counts over few periods (year, quarter) as columns; over many periods as a line. Rates, percentages and averages always as a line. You can override the chart per KPI above.</p>
+  </div>
+  <div id="notin"></div>
+</div>
+
+<footer class="bar">
+  <div class="sum" id="summary"></div>
+  <div class="btns">
+    <button type="button" id="copy">Copy selection</button>
+    <button type="button" class="primary" id="download">Download selection</button>
+  </div>
+</footer>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script id="catalog-data" type="application/json">__CATALOG_JSON__</script>
+<script>
+(function () {
+  "use strict";
+  var C = JSON.parse(document.getElementById("catalog-data").textContent);
+  var GRAINS = C.grains, DEFAULT_GRAIN = C.default_grain || "month";
+  var CHART_LABEL = { bar: "Horizontal bar", column: "Column", line: "Line", area: "Area", text: "KPI card" };
+  var ICON = {
+    bar: '<svg class="ic" viewBox="0 0 24 24"><path d="M4 6h12M4 12h16M4 18h8"/></svg>',
+    column: '<svg class="ic" viewBox="0 0 24 24"><path d="M6 20V10M12 20V4M18 20v-7"/></svg>',
+    line: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 8-9"/></svg>',
+    area: '<svg class="ic" viewBox="0 0 24 24"><path d="M3 18l5-7 4 3 8-8v12z"/></svg>',
+    text: '<svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M12 7v11M9 18h6"/></svg>'
+  };
+  var SHAPE_LABEL = { additive: "Total / count", ratio: "Ratio / rate", level: "Average / level" };
+  var STORE_KEY = "tableau-development:" + (C.datasource.fingerprint || "x");
+
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function $(id) { return document.getElementById(id); }
+
+  // ---------- state ----------
+  var S = { kpis: {}, dims: {}, dates: {} };
+  C.kpis.forEach(function (k) { S.kpis[k.id] = { on: false, card: true, cmp: true, trend: true, cmpChart: "", trChart: "" }; });
+  C.dimensions.forEach(function (d) { S.dims[d.field] = { on: !!d.recommended, topN: d.top_n || "" }; });
+  C.dates.forEach(function (d) { S.dates[d.field] = { on: !!d.recommended, grain: DEFAULT_GRAIN }; });
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+    if (saved) { ["kpis", "dims", "dates"].forEach(function (g) { Object.keys(saved[g] || {}).forEach(function (k) { if (S[g][k]) Object.assign(S[g][k], saved[g][k]); }); }); }
+  } catch (e) { /* storage unavailable: start fresh */ }
+  function persist() { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) {} }
+
+  function kpiById(id) { return C.kpis.filter(function (k) { return k.id === id; })[0]; }
+  function chosenTrends() { return C.dates.filter(function (d) { return S.dates[d.field].on; }).map(function (d) { return { d: d, grain: S.dates[d.field].grain }; }); }
+  function chosenDims() { return C.dimensions.filter(function (d) { return S.dims[d.field].on; }); }
+  function chosenKpis() { return C.kpis.filter(function (k) { return S.kpis[k.id].on; }); }
+  function cmpChart(k) { return S.kpis[k.id].cmpChart || k.comparison.best; }
+  function trChart(k, grain) { return S.kpis[k.id].trChart || k.trend_by_grain[grain].best; }
+  function grainLabel(g) { return GRAINS.filter(function (x) { return x.key === g; })[0].label; }
+
+  // ---------- header ----------
+  var ds = C.datasource;
+  var conn = (ds.connections || []).map(function (c) { return c["class"] + (c.server ? " @ " + c.server : ""); }).join(", ");
+  $("dsline").textContent = "Data source: " + ds.name + (conn ? "  ·  " + conn : "") + (ds.is_extract ? "  ·  extract" : "");
+  function plural(n, one, many) { return '<span class="chip"><b>' + n + '</b> ' + (n === 1 ? one : many) + '</span>'; }
+  $("chips").innerHTML =
+    plural(C.kpis.length, "KPI", "KPIs") + plural(C.dimensions.length, "dimension", "dimensions") +
+    plural(C.dates.length, "date field", "date fields") + plural((ds.tables || []).length, "table", "tables") +
+    plural(ds.field_count, "field", "fields");
+  $("warnings").innerHTML = (C.warnings || []).map(function (w) { return '<div class="callout">' + esc(w) + '</div>'; }).join("");
+
+  // ---------- KPIs ----------
+  function optHtml(list, sel, bestLabel) {
+    return '<option value="">Best fit (' + esc(CHART_LABEL[bestLabel]) + ')</option>' + list.map(function (o) {
+      return '<option value="' + o + '"' + (sel === o ? " selected" : "") + '>' + esc(CHART_LABEL[o]) + '</option>';
+    }).join("");
+  }
+  function renderKpis() {
+    var q = $("q").value.trim().toLowerCase();
+    var html = C.kpis.filter(function (k) {
+      return !q || (k.name + " " + k.id + " " + (k.definition || "") + " " + (k.formula || "")).toLowerCase().indexOf(q) >= 0;
+    }).map(function (k) {
+      var st = S.kpis[k.id], g = (chosenTrends()[0] || { grain: DEFAULT_GRAIN }).grain;
+      var origin = k.origin === "calculated_field" ? "KPI field" : "base measure";
+      var cautions = (k.caution || []).map(function (c) { return '<div class="note">&#9888; ' + esc(c) + '</div>'; }).join("");
+      var notes = k.notes ? '<div class="small">' + esc(k.notes) + '</div>' : "";
+      return '<article class="kpi' + (st.on ? " on" : "") + '" data-id="' + esc(k.id) + '">' +
+        '<div class="kpi-head"><input type="checkbox" data-k="on" id="k-' + esc(k.id) + '"' + (st.on ? " checked" : "") + ' aria-label="Select ' + esc(k.name) + '">' +
+        '<div><label for="k-' + esc(k.id) + '" class="kpi-title">' + esc(k.name) + '</label>' +
+        '<span class="badge id">' + esc(k.id) + '</span><span class="badge">' + SHAPE_LABEL[k.shape] + '</span><span class="badge">' + origin + '</span>' +
+        (k.definition && k.definition.indexOf("Calculated field:") !== 0 ? '<p class="desc">' + esc(k.definition) + '</p>' : '') +
+        '<details class="formula"><summary>Formula</summary><pre>' + esc(k.formula || "") + '</pre></details>' + cautions + notes + '</div></div>' +
+        '<div class="opts">' +
+        '<label><input type="checkbox" data-k="card"' + (st.card ? " checked" : "") + '>' + ICON.text + 'KPI card</label>' +
+        '<label><input type="checkbox" data-k="cmp"' + (st.cmp ? " checked" : "") + '>' + ICON.bar + 'Comparison ' +
+        '<select data-k="cmpChart" aria-label="Comparison chart">' + optHtml(k.comparison.options, st.cmpChart, k.comparison.best) + '</select></label>' +
+        '<label><input type="checkbox" data-k="trend"' + (st.trend ? " checked" : "") + '>' + ICON.line + 'Trend ' +
+        '<select data-k="trChart" aria-label="Trend chart">' + optHtml(k.trend_by_grain[g].options, st.trChart, k.trend_by_grain[g].best) + '</select></label>' +
+        '</div></article>';
+    }).join("");
+    $("kpis").innerHTML = html || '<div class="empty">No KPIs match the filter.</div>';
+  }
+  $("kpi-sub").textContent = C.kpis.length ? "Pick the KPIs to build. Every selected KPI can get a KPI card, comparison charts and trend charts; switch off any you don't want." : "No KPIs were found in this data source.";
+  $("kpis").addEventListener("change", function (e) {
+    var art = e.target.closest(".kpi"); if (!art) return;
+    var st = S.kpis[art.getAttribute("data-id")], key = e.target.getAttribute("data-k");
+    st[key] = (e.target.type === "checkbox") ? e.target.checked : e.target.value;
+    if (key === "on") art.classList.toggle("on", st.on);
+    update();
+  });
+  $("q").addEventListener("input", renderKpis);
+  $("all").addEventListener("click", function () {
+    var q = $("q").value.trim().toLowerCase();
+    C.kpis.forEach(function (k) { if (!q || (k.name + " " + k.id + " " + (k.definition || "")).toLowerCase().indexOf(q) >= 0) S.kpis[k.id].on = true; });
+    renderKpis(); update();
+  });
+  $("none").addEventListener("click", function () { C.kpis.forEach(function (k) { S.kpis[k.id].on = false; }); renderKpis(); update(); });
+
+  // ---------- dimensions ----------
+  function pickHtml(d, st) {
+    var badge = d.tier === "recommended" ? '<span class="badge tier-rec">recommended</span>' : "";
+    return '<div class="pick' + (st.on ? " on" : "") + '" data-f="' + esc(d.field) + '"><input type="checkbox" data-k="on"' + (st.on ? " checked" : "") + ' aria-label="Compare by ' + esc(d.name) + '">' +
+      '<div class="body"><div><b>' + esc(d.name) + '</b>' + badge + '</div><div class="why">' + esc(d.why) + (d.table ? " (" + esc(d.table) + ")" : "") + '</div>' +
+      '<div class="extra">Top <input type="number" min="0" max="500" data-k="topN" value="' + esc(st.topN) + '" placeholder="all" aria-label="Top N for ' + esc(d.name) + '"> members</div></div></div>';
+  }
+  function renderDims() {
+    var main = C.dimensions.filter(function (d) { return d.tier !== "id"; }), ids = C.dimensions.filter(function (d) { return d.tier === "id"; });
+    $("dims").innerHTML = main.map(function (d) { return pickHtml(d, S.dims[d.field]); }).join("") || '<div class="empty">No categorical dimensions were found.</div>';
+    $("ids").innerHTML = ids.map(function (d) { return pickHtml(d, S.dims[d.field]); }).join("");
+    $("ids-wrap").style.display = ids.length ? "" : "none";
+    if (ids.some(function (d) { return S.dims[d.field].on; })) $("ids-wrap").open = true;
+  }
+  function onDimChange(e) {
+    var box = e.target.closest(".pick"); if (!box) return;
+    var st = S.dims[box.getAttribute("data-f")], key = e.target.getAttribute("data-k");
+    if (key === "on") { st.on = e.target.checked; box.classList.toggle("on", st.on); } else st.topN = e.target.value;
+    update();
+  }
+  $("dims").addEventListener("change", onDimChange); $("ids").addEventListener("change", onDimChange);
+
+  // ---------- dates ----------
+  function renderDates() {
+    $("dates").innerHTML = C.dates.map(function (d) {
+      var st = S.dates[d.field];
+      var opts = GRAINS.map(function (g) { return '<option value="' + g.key + '"' + (st.grain === g.key ? " selected" : "") + '>' + esc(g.label) + '</option>'; }).join("");
+      return '<div class="pick' + (st.on ? " on" : "") + '" data-f="' + esc(d.field) + '"><input type="checkbox" data-k="on"' + (st.on ? " checked" : "") + ' aria-label="Trend by ' + esc(d.name) + '">' +
+        '<div class="body"><div><b>' + esc(d.name) + '</b>' + (d.recommended ? '<span class="badge tier-rec">recommended</span>' : "") + '</div>' +
+        (d.note ? '<div class="why" style="color:var(--warn)">' + esc(d.note) + '</div>' : "") +
+        '<div class="extra">Grain <select data-k="grain" aria-label="Date grain for ' + esc(d.name) + '">' + opts + '</select></div></div></div>';
+    }).join("") || '<div class="empty">No date fields were found, so trend charts are unavailable.</div>';
+  }
+  $("dates").addEventListener("change", function (e) {
+    var box = e.target.closest(".pick"); if (!box) return;
+    var st = S.dates[box.getAttribute("data-f")], key = e.target.getAttribute("data-k");
+    if (key === "on") { st.on = e.target.checked; box.classList.toggle("on", st.on); } else st.grain = e.target.value;
+    renderKpis(); update();
+  });
+
+  // ---------- plan + output ----------
+  function plan() {
+    var rows = [], dims = chosenDims(), trends = chosenTrends();
+    chosenKpis().forEach(function (k) {
+      var st = S.kpis[k.id];
+      if (st.card) rows.push({ k: k, name: k.name, chart: "text" });
+      if (st.cmp) dims.forEach(function (d) { var n = S.dims[d.field].topN; rows.push({ k: k, name: k.name + " by " + d.name + (n ? " (Top " + n + ")" : ""), chart: cmpChart(k) }); });
+      if (st.trend) trends.forEach(function (t) { rows.push({ k: k, name: k.name + " by " + t.d.name + " (" + grainLabel(t.grain) + ")", chart: trChart(k, t.grain) }); });
+    });
+    return rows;
+  }
+  function selection() {
+    return {
+      schema: "tableau-development/selection/v1",
+      datasource: ds.name, fingerprint: ds.fingerprint,
+      kpis: chosenKpis().map(function (k) { var st = S.kpis[k.id]; return { id: k.id, card: st.card, comparison: st.cmp, trend: st.trend, comparison_chart: st.cmpChart || null, trend_chart: st.trChart || null }; }),
+      dimensions: chosenDims().map(function (d) { var n = parseInt(S.dims[d.field].topN, 10); return { field: d.field, top_n: n > 0 ? n : null }; }),
+      trends: chosenTrends().map(function (t) { return { field: t.d.field, grain: t.grain }; })
+    };
+  }
+  function update() {
+    persist();
+    var rows = plan(), nk = chosenKpis().length;
+    $("plan").querySelector("tbody").innerHTML = rows.map(function (r) {
+      return '<tr><td><span class="badge id">' + esc(r.k.id) + '</span></td><td>' + esc(r.name) + '</td><td>' + ICON[r.chart] + esc(CHART_LABEL[r.chart]) + '</td></tr>';
+    }).join("") || '<tr><td colspan="3" class="empty">Nothing selected yet.</td></tr>';
+    $("plan-sub").textContent = rows.length ? rows.length + " worksheet" + (rows.length === 1 ? "" : "s") + " will be created." + (rows.length > 60 ? " That is a lot of tabs; consider fewer KPIs or dimensions." : "") : "Select at least one KPI to see the worksheets.";
+    $("summary").innerHTML = '<b>' + nk + '</b> KPI' + (nk === 1 ? "" : "s") + ' · <b>' + chosenDims().length + '</b> dimension(s) · <b>' + chosenTrends().length + '</b> date field(s) · <b>' + rows.length + '</b> worksheets';
+    $("download").disabled = $("copy").disabled = nk === 0;
+  }
+  function toast(msg) { var t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(function () { t.classList.remove("show"); }, 2200); }
+  $("download").addEventListener("click", function () {
+    var blob = new Blob([JSON.stringify(selection(), null, 2)], { type: "application/json" });
+    var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "kpi_selection.json";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    toast("Saved kpi_selection.json. Tell Claude it's ready.");
+  });
+  $("copy").addEventListener("click", function () {
+    var text = JSON.stringify(selection(), null, 2);
+    function fallback() { var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); toast("Selection copied. Paste it into the chat."); } catch (e) { toast("Copy failed; use Download instead."); } document.body.removeChild(ta); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { toast("Selection copied. Paste it into the chat."); }, fallback); else fallback();
+  });
+
+  // ---------- documented KPIs not in the data source ----------
+  if ((C.not_in_datasource || []).length) {
+    $("notin").innerHTML = '<h2 style="margin-top:32px">Documented KPIs not in this data source</h2><p class="sub">These appear in a KPI document next to the data source but are not calculated fields in it, so they cannot be built here. Add them to the data source first.</p><ul class="small">' +
+      C.not_in_datasource.map(function (n) { return '<li><b>' + esc(n.name) + '</b>' + (n.id ? ' (' + esc(n.id) + ')' : '') + ' &mdash; ' + esc(n.reason) + '</li>'; }).join("") + '</ul>';
+  }
+
+  renderKpis(); renderDims(); renderDates(); update();
+})();
+</script>
+</body>
+</html>
