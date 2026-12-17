@@ -149,3 +149,28 @@ needed), then `verify_in_tableau.py`. Only then describe it as working.
 - **Latest-snapshot filter:** a categorical Top 1 filter on the snapshot date, ordered by `MAX([date])`.
   It is the same `<groupfilter function='end'>` XML as the Top N comparison filter, and the date is
   listed in `<slices>`.
+
+## Dashboard filters (verified in Tableau 2026.3)
+
+**Categorical filters.** Use an identical `<filter class="categorical" ... filter-group="N">` with a
+`level-members` groupfilter on every worksheet, plus a `type-v2='filter'` zone. Its `name` is one of
+those worksheets, its `param` is the field instance and its `mode` is `checkdropdown`. Changing it on
+the dashboard filters all the sheets.
+
+**Date filters.** A per-sheet `filter-group` was **not** shared for a date field. Tableau showed it as
+"Apply to: Only this worksheet", whatever the mode, derivation or context flag. When set to "All using
+this data source" in Tableau and re-saved, Tableau writes it **once**:
+- in `<shared-views><shared-view name='<datasource>'>` between `</datasources>` and `<worksheets>`;
+- with its own `<datasources>`, `<datasource-dependencies>` and the `<filter>` (`context='true'` kept);
+- with no filter on the worksheets themselves, which only keep the field in `<slices>` and their
+  dependencies.
+
+The builder writes exactly that.
+
+**Latest snapshot.** Use a workbook calculated column, `[date] = {FIXED : MAX([date])}`, and a
+categorical filter `member="true"` on it. With the date filter in context, FIXED gives the latest
+date within the selection.
+
+**Number formats with units.** Put `default-format` on the KPI column in the embedded data source,
+e.g. `n#,##0,,.0Mn;-#,##0,,.0Mn` or `n#,##0,.0K;-#,##0,.0K`. Each `,` after the digits divides by
+1,000, and the letters after the decimals are a literal suffix. It shows on cards, axes and labels.

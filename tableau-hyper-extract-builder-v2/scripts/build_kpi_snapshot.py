@@ -204,6 +204,39 @@ def model_metric(run, plan, m, computed):
     return res
 
 
+def kpi_values(plan, env, metric_names=None):
+    """Value and largest monthly value of each metric, for choosing number units (K / Mn / Bn) in Tableau.
+    Aggregate queries only. Returns {metric name: {"value", "chart_max", "format"}}; metrics that fail are left out."""
+    from types import SimpleNamespace
+    args = SimpleNamespace(max_dims=0, max_members=0, months=120, _card={})
+    run = Runner(env, plan)
+    out, computed = {}, {}
+    wanted = set(metric_names) if metric_names else None
+    ok = [m for m in plan["metrics"] if m["status"] == "ok"]
+    need = set()
+    for m in ok:
+        if wanted is None or m["name"] in wanted:
+            need.add(m["name"])
+            if m["scope"] == "model":
+                need.update(x for _, x in re.findall(r"AGG\s*\(\s*(\w+)\.(\w+)\s*\)", m["sql"]))
+    try:
+        for m in sorted(ok, key=lambda m: m["scope"] == "model"):
+            if m["name"] not in need:
+                continue
+            try:
+                r = dataset_metric(run, plan, m, args) if m["scope"] == "dataset" else model_metric(run, plan, m, computed)
+            except Exception:  # noqa: BLE001 - a value is a nicety for formatting; never fail the build for it
+                continue
+            computed[m["name"]] = r
+            vals = [t["value"] for t in r["trend"] if isinstance(t.get("value"), (int, float))]
+            v = r["value"]
+            chart = v if (m.get("snapshot") or not vals) else max(vals, key=abs)
+            out[m["name"]] = {"value": v, "chart_max": chart, "format": m.get("format") or fmt_kind(m)}
+    finally:
+        run.close()
+    return out
+
+
 def fmt_kind(m):
     text = f"{m['kpi_name']} {m.get('unit') or ''}".lower()
     if any(w in text for w in ("%", "percent", "rate", "ratio", "accuracy", "utilisation", "utilization", "share")):

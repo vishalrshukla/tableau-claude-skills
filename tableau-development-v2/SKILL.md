@@ -114,11 +114,27 @@ The layout copies a structure that was opened and checked in Tableau Desktop 202
 of 1400 px, a vertical flow of horizontal rows, and pinned row heights. All worksheets stay
 available as tabs.
 
-**Snapshot data.** When the semantic plan marks a date as a snapshot date, every KPI card and
-comparison sheet gets a filter: Top 1 of that date by its MAX, i.e. the latest snapshot. Their titles
-say "(latest snapshot)". Without the filter, a card adds every snapshot together. Tested on the demo:
-before the filter, on-hand quantity read 24.9M, the sum of four month-ends; with it, 5.9M. Trend
-sheets keep one point per period.
+**Snapshot data.** When the semantic plan marks a date as a snapshot date, the cards and comparison
+sheets read only the latest snapshot. They filter on a workbook calculated field, *Latest snapshot* =
+`[date] = {FIXED : MAX([date])}`, and their titles say "(latest snapshot)". Without this, a card adds
+every snapshot together: on the demo, on-hand quantity read 24.9M (four month-ends) instead of 5.9M.
+Trend sheets keep one point per period.
+
+**Dashboard filters (from the BRD).** The semantic plan's `filters` become dashboard-wide quick filters
+in a row under the title, labelled with the BRD's names. Override them with `--filters
+field1,field2` or turn them off with `--filters none`.
+- **Categorical filters:** the same filter, with the same filter-group, on every sheet.
+- **Date filters:** one data-source-wide filter, multi-select.
+  - **Snapshot date:** it is a context filter, so the cards show the latest snapshot *within the
+    selected dates*. On the demo, selecting Aug–Sep shows 511.4M inventory value, the BRD's September
+    figure.
+  - **Other dates:** a list of months.
+
+**Number formats.** KPIs are shown in K / Mn / Bn / Tn, using the size measured in
+`kpi_values.json`, written by tableau-hyper-extract-builder-v2. For flow KPIs, the unit is chosen from
+the largest monthly value, so chart axes read well. Rates are shown as percentages, days as whole
+numbers. A percent or currency format already on the field is kept. Without `kpi_values.json`,
+numbers keep Tableau's default format.
 
 Use the subtitle to say how stock is read, e.g. "Cards and bars show the latest month-end snapshot;
 trends show each month-end".

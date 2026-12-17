@@ -85,3 +85,13 @@ A KPI stays `needs_review` until someone writes its SQL in `overrides.json`. Typ
 
 Model these as a view or a Tableau level-of-detail calc in the dashboard, and record the decision as
 a `note`.
+
+## Dashboard filters
+
+The BRD's filters ("Filters: reference date, plant, warehouse, category ...") go in
+`semantic_config.json` under `filters`. The plan resolves each one per fact star:
+- A dimension column is used by every star that reaches its table.
+- `"time": true` becomes each fact's own time field, flagged when it is a snapshot date.
+- A filter no star can reach is left out with a note.
+
+tableau-development-v2 turns them into dashboard-wide filters, captioned with the BRD's labels.

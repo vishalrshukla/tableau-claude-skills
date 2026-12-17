@@ -159,9 +159,21 @@ combine it. For example, `"_USAGE_12M": {"name": ..., "sql_expression": ..., "da
         {"name": "<col>", "sql_raw": "<SQL with {base}, {table}, {schema}, {table:<other>}>", "datatype": "integer"}
       ]
     }
-  }
+  },
+  "filters": [
+    {"label": "Reference date", "time": true},
+    {"label": "<BRD filter name>", "table": "<table>", "column": "<column>"}
+  ]
 }
 ```
+
+**`filters`** -- the dashboard filters the BRD asks for, usually a "Filters" line per dashboard.
+- Map each business term to a column. For example, "Plant" may be `warehouse.location`, and "Category
+  type" may be `item_category.category_type`.
+- `"time": true` means each fact's own time field: the reference date, or the snapshot date for stock
+  data.
+- Keep the BRD's wording as the `label`. The dashboard shows it as the filter's title.
+- A term with no matching column is left out with a note. Tell the user which ones.
 
 Derived columns hold business rules that a KPI would otherwise repeat: rolling-window flags, type
 flags, totals of parts. `sql_raw` is for subqueries. `{table}` is the dataset's own table, fully
@@ -246,7 +258,10 @@ Both modes write, per fact, into `<out-dir>/<fact>/`:
 - `KPI_calculated_fields.md`
 - a log
 
-They also write `datasources.json`, a summary.
+They also write:
+- `kpi_values.json` beside each data source: today's value of each KPI, measured with aggregate SQL. The
+  workbook uses it to show numbers in K / Mn / Bn and percentages. Skip it with `--no-values`.
+- `datasources.json`: a summary of all the data sources.
 
 What goes into each star:
 - The calculated fields are the star's own KPIs, translated from the metric SQL. Model metrics whose
@@ -293,8 +308,9 @@ Don't publish anything and don't build the artifact pages. Hand off to `tableau-
 - `semantic_plan.json`
 - the Ossie YAML
 
-That skill reads the KPI definitions, directions and snapshot fields from them and builds the
-workbook.
+That skill reads the KPI definitions, directions and snapshot fields from them, plus the BRD
+filters and `kpi_values.json`. It then builds the workbook, with the filters across the whole
+dashboard and numbers in K / Mn / Bn.
 
 ## Rules
 

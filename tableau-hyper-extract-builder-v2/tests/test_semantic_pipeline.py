@@ -129,7 +129,12 @@ class RetailProject(unittest.TestCase):
                  "dataset": "orders"},
     }
     CONFIG = {"model": {"description": "Retail sales and returns."},
-              "datasets": {"orders": {"time_field": "order_date"}, "returns": {"time_field": "return_date"}}}
+              "datasets": {"orders": {"time_field": "order_date"}, "returns": {"time_field": "return_date"}},
+              # dashboard filters, as written from a BRD's "Filters" line
+              "filters": [{"label": "Order period", "time": True},
+                          {"label": "Region", "table": "customers", "column": "region"},
+                          {"label": "Category", "table": "products", "column": "category"},
+                          {"label": "Channel", "table": "customers", "column": "channel"}]}
 
     # ---- tests, in flow order ----
     def test_1_discover(self):
@@ -169,6 +174,12 @@ class RetailProject(unittest.TestCase):
         self.assertEqual(orders["primary_key"], ["order_id"])
         model = os.path.join(self.work, "semantic", "retail_sales.ossie.yaml")
         run("validate_semantic_model.py", model)
+        flt = {f["label"]: f for f in plan["filters"]}
+        self.assertEqual(sorted(flt), ["Category", "Order period", "Region"])   # Channel is not a column
+        self.assertTrue(any("Channel" in n for n in plan["notes"]))
+        self.assertEqual(flt["Order period"]["stars"]["orders"]["column"], "order_date")
+        self.assertEqual(flt["Order period"]["stars"]["returns"]["column"], "return_date")
+        self.assertEqual(sorted(flt["Category"]["stars"]), ["orders", "returns"])
         views = open(os.path.join(self.work, "semantic", "retail_sales_semantic_views.sql"), encoding="utf-8").read()
         self.assertEqual(len(re.findall(r"CREATE VIEW", views, re.I)), 4)
 
@@ -230,6 +241,11 @@ class RetailProject(unittest.TestCase):
         self.assertIn("cross-fact", why.get("Return Rate", ""))
         tds = open(orders["tds"], encoding="utf-8").read()
         self.assertIn("Revenue", tds)
+        # today's KPI values travel beside the data source, for K / Mn / Bn number formats in the workbook
+        with open(os.path.join(os.path.dirname(orders["tdsx"]), "kpi_values.json"), encoding="utf-8") as f:
+            vals = {v["id"]: v for v in json.load(f)["kpi_values"]}
+        self.assertAlmostEqual(vals["R-01"]["value"], sum(q * p for _, _, _, _, q, p, _ in ORDERS))
+        self.assertEqual(vals["R-01"]["format"], "amount")
 
 
 if __name__ == "__main__":

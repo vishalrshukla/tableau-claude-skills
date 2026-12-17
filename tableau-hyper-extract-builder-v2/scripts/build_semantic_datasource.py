@@ -17,6 +17,7 @@ calculated fields.
 Output, per star, in <out-dir>/<fact>/:
     <name>_<fact>.tds / .tdsx   (+ .hyper in hyper mode)
     calcs.json, kpis.json       KPI fields (tableau-development-v2 reads these)
+    kpi_values.json             today's value of each KPI, used only to pick K / Mn / Bn number units
     KPI_calculated_fields.md    which KPIs made it in, which did not and why
     <name>_<fact>.log.txt
 
@@ -102,7 +103,7 @@ def tableau_kpis(plan, fact, overrides_doc=None):
             sql = re.sub(r"AGG\s*\(\s*\w+\.(\w+)\s*\)",
                          lambda mm: f"[{by_name[mm.group(1)]['kpi_name']}]" if mm.group(1) in by_name else mm.group(0),
                          sql)
-        kpis.append({"id": m.get("id") or m["name"], "name": m["kpi_name"], "formula_raw": sql,
+        kpis.append({"id": m.get("id") or m["name"], "name": m["kpi_name"], "metric": m["name"], "formula_raw": sql,
                      "tableau_formula": None, "definition": m.get("definition"),
                      "source_ref": m.get("source_ref"), "datatype": m.get("datatype"),
                      "notes": [n for n in m.get("notes", []) if not n.startswith("hand-written")]})
@@ -308,6 +309,17 @@ def build_star(plan, fact, args, source, overrides_doc):
     else:
         build_tdsx.package_tds_only(tds_final, tdsx)
     shutil.copy(args.plan, os.path.join(folder, "semantic_plan.json"))
+    if not args.no_values and kpis_doc["kpis"]:
+        # today's value of each KPI, so the workbook can show numbers in K / Mn / Bn (aggregate queries only)
+        try:
+            import build_kpi_snapshot
+            vals = build_kpi_snapshot.kpi_values(plan, args.env, [k["metric"] for k in kpis_doc["kpis"]])
+            rows = [{"id": k["id"], "name": k["name"], **vals[k["metric"]]} for k in kpis_doc["kpis"] if k["metric"] in vals]
+            with open(os.path.join(folder, "kpi_values.json"), "w", encoding="utf-8") as f:
+                json.dump({"kpi_values": rows}, f, indent=2, default=str)
+            log.append(f"  KPI values for number formats: {len(rows)} of {len(kpis_doc['kpis'])} (kpi_values.json)")
+        except Exception as e:  # noqa: BLE001 - formatting help only
+            log.append(f"  KPI values not computed ({str(e).splitlines()[0][:150]}); numbers keep the default format")
     log.append(f"  written {tdsx}")
     with open(os.path.join(folder, name + ".log.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(log) + "\n")
@@ -324,6 +336,8 @@ def main():
     ap.add_argument("--facts", help="comma-separated fact datasets (default: all)")
     ap.add_argument("--join-type", choices=["left", "erd"], default="left",
                     help="left (default): keep every fact row; erd: use the ERD's join types")
+    ap.add_argument("--no-values", action="store_true",
+                    help="skip computing today's KPI values (used only to pick K / Mn / Bn number units)")
     ap.add_argument("--page-size", type=int, default=20000,
                     help="rows per page when reading a database table for an extract (default 20000)")
     ap.add_argument("--overrides", help="overrides.json: a tableau_formula there wins over the translated SQL")
