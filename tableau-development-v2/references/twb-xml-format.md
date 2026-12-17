@@ -174,3 +174,19 @@ date within the selection.
 **Number formats with units.** Put `default-format` on the KPI column in the embedded data source,
 e.g. `n#,##0,,.0Mn;-#,##0,,.0Mn` or `n#,##0,.0K;-#,##0,.0K`. Each `,` after the digits divides by
 1,000, and the letters after the decimals are a literal suffix. It shows on cards, axes and labels.
+
+## BRD dashboards on the KPI summary table (verified in Tableau 2026.3)
+
+- **Several dashboards** go in one `<dashboards>`. Only the first dashboard's window has
+  `maximized='true'`; a sheet used by several dashboards is one worksheet.
+- **Share of total:** a calculated column `[KPI] / TOTAL([KPI])` formatted `p0.0%`, with the dimension
+  on **Columns**. Tableau's default addressing ("table across") then gives each member's share, with
+  no table-calc XML. Checked on the retail test: Electronics 82.9%.
+- **Monthly bars coloured by a dimension:** `<encodings><color column='[ds].[none:dim:nk]' /></encodings>`
+  on a `Bar` mark, with the month on Columns.
+- **Widths:** pin every zone in a row (`fixed-size` / `is-fixed='true'`); otherwise Tableau squeezes
+  some.
+- **Snapshot KPIs on the summary table:** formulas use
+  `SUM(IF [period] = {INCLUDE : MAX(IF [fact] = "<snapshot dataset>" THEN [period] END)} THEN [part] END)`.
+  INCLUDE is evaluated at the view's level of detail, so a card gets the latest month-end and a monthly
+  trend gets each month's own month-end.

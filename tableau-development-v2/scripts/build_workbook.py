@@ -86,6 +86,64 @@ def write_report(path, model, plan, sheets, skipped, result, out_name, catalog_n
         fh.write("\n".join(lines) + "\n")
 
 
+def run_brd(args, model, catalog):
+    """--brd-dashboards: the BRD's dashboards from the semantic plan next to the data source."""
+    from brd_dashboards import build_brd_workbook
+    from analyze import discover_sidecars
+    plan_path = next((p for p in discover_sidecars(model.path) if p.endswith("semantic_plan.json")), None)
+    if not plan_path:
+        raise SelectionError("--brd-dashboards needs the semantic_plan.json that tableau-hyper-extract-builder-v2 "
+                             "writes next to the data source")
+    with open(plan_path, encoding="utf-8-sig") as fh:
+        plan = json.load(fh)
+    dashboards = plan.get("dashboards") or []
+    if not dashboards:
+        raise SelectionError("the semantic plan lists no dashboards; add the BRD's dashboards to semantic_config.json")
+    filters = [] if (args.filters or "").strip().lower() == "none" else (
+        cli_filters(model, args.filters) if args.filters else catalog.get("filters", []))
+    date_field = next((d.get("time_field") for d in plan.get("datasets", []) if d.get("time_field")
+                       and model.find_field(d["time_field"]) is not None), None)
+    xml, sheets, notes = build_brd_workbook(model, catalog, dashboards, filters, date_field)
+    result = validate(xml.encode("utf-8"))
+    if not result["ok"]:
+        for e in result["errors"]:
+            print("VALIDATION ERROR:", e, file=sys.stderr)
+        if not args.no_validate:
+            print("The workbook was NOT written because it failed validation.", file=sys.stderr)
+            sys.exit(3)
+    out_dir = os.path.dirname(os.path.abspath(args.datasource))
+    stem = os.path.splitext(os.path.basename(args.datasource))[0]
+    out = os.path.abspath(args.output) if args.output else os.path.join(out_dir, f"{stem}_Dashboards.twbx")
+    twb_name = os.path.splitext(os.path.basename(out))[0] + ".twb"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(twb_name, xml)
+        seen = {twb_name}
+        for extra in model.extras:
+            if extra.arcname not in seen:
+                seen.add(extra.arcname)
+                extra.write_to(z)
+    if args.keep_twb:
+        with open(os.path.splitext(out)[0] + ".twb", "w", encoding="utf-8", newline="") as fh:
+            fh.write(xml)
+    dash = [s for s in sheets if s["kind"] == "dashboard"]
+    report = os.path.splitext(out)[0] + "_build_report.md"
+    lines = [f"# BRD dashboards: {model.name}", "", f"- Workbook: `{os.path.basename(out)}`",
+             f"- Dashboards: **{len(dash)}**; worksheets: **{len(sheets) - len(dash)}**",
+             f"- Validation: {'PASS' if result['ok'] else 'FAIL'}", "", "## Dashboards", ""]
+    lines += [f"- {s['name']}" for s in dash]
+    if notes:
+        lines += ["", "## Not shown yet (from the BRD), and why", ""] + [f"- {n}" for n in notes]
+    with open(report, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"Wrote {out}")
+    print(f"  {len(dash)} dashboard(s), {len(sheets) - len(dash)} worksheets; validation "
+          f"{'PASS' if result['ok'] else 'FAIL (--no-validate)'}"
+          f"{' (official schema checked)' if result['schema_checked'] else ''}")
+    print(f"  report: {report}")
+    for n in notes:
+        print("  not shown:", n)
+
+
 def main():
     setup_console()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -105,6 +163,9 @@ def main():
                     help="also assemble a dashboard: KPI cards on top, then one trend and one comparison per KPI")
     ap.add_argument("--filters", help="dashboard filters: comma-separated fields, or 'none' (default: the filters "
                     "the semantic plan / BRD lists for this data source)")
+    ap.add_argument("--brd-dashboards", action="store_true",
+                    help="build the dashboards the BRD defines (the semantic plan's 'dashboards'), one Tableau dashboard "
+                    "each, with only the KPIs and visuals the BRD lists. Use it on the KPI summary data source.")
     ap.add_argument("--dashboard-subtitle", default="", help="short note under the dashboard title (e.g. the date basis)")
     ap.add_argument("--kpi-info", action="append", help="extra KPI document (calcs.json / kpis.json) if not next to the data source")
     args = ap.parse_args()
@@ -122,6 +183,9 @@ def main():
                     "source. Re-run build_catalog.py and select again, so the KPI ids match.")
             catalog_note = f"Catalog: {os.path.basename(cat_path)}"
 
+        if args.brd_dashboards:
+            run_brd(args, model, catalog)
+            return
         if args.selection:
             sel = load_selection_file(args.selection)
         elif args.kpis:

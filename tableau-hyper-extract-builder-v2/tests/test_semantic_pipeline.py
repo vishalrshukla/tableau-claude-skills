@@ -134,7 +134,18 @@ class RetailProject(unittest.TestCase):
               "filters": [{"label": "Order period", "time": True},
                           {"label": "Region", "table": "customers", "column": "region"},
                           {"label": "Category", "table": "products", "column": "category"},
-                          {"label": "Channel", "table": "customers", "column": "channel"}]}
+                          {"label": "Channel", "table": "customers", "column": "channel"}],
+              # one dashboard, as a BRD section would describe it
+              "dashboards": [{"id": "S1", "name": "Sales overview", "purpose": "Sales and returns at a glance.",
+                              "kpis": ["R-01", "R-02", "R-03", "R-05", "R-09"],
+                              "visuals": [{"type": "tiles"},
+                                          {"type": "bars", "metrics": ["R-01"], "by": ["customers.region", "products.category"]},
+                                          {"type": "share", "title": "Category share", "metrics": ["R-01"], "by": ["products.category"]},
+                                          {"type": "top", "metrics": ["R-01"], "by": ["products.product_name"], "n": 2},
+                                          {"type": "trend", "metrics": ["R-01", "R-05"]},
+                                          {"type": "time_bars", "metrics": ["R-04"], "color": "products.category"},
+                                          {"type": "heatmap", "title": "Region heat map"}],
+                              "not_built": [{"visual": "Customer map", "why": "maps are not supported"}]}]}
 
     # ---- tests, in flow order ----
     def test_1_discover(self):
@@ -181,7 +192,8 @@ class RetailProject(unittest.TestCase):
         self.assertEqual(flt["Order period"]["stars"]["returns"]["column"], "return_date")
         self.assertEqual(sorted(flt["Category"]["stars"]), ["orders", "returns"])
         views = open(os.path.join(self.work, "semantic", "retail_sales_semantic_views.sql"), encoding="utf-8").read()
-        self.assertEqual(len(re.findall(r"CREATE VIEW", views, re.I)), 4)
+        self.assertEqual(len(re.findall(r"CREATE VIEW", views, re.I)), 5)   # 4 datasets + the KPI summary table
+        self.assertIn("v_kpi_mart", views)
 
     def test_4_diagram(self):
         self.parse_inputs()
@@ -233,7 +245,8 @@ class RetailProject(unittest.TestCase):
             "--env", os.path.join(self.dir, ".env"), "--mode", "hyper", "--out-dir", out)
         with open(os.path.join(out, "datasources.json"), encoding="utf-8") as f:
             summary = json.load(f)
-        self.assertEqual(sorted(b["fact"] for b in summary["built"]), ["orders", "returns"], summary.get("failed"))
+        self.assertEqual(sorted(b["fact"] for b in summary["built"]), ["kpi_mart", "orders", "returns"],
+                         summary.get("failed"))
         orders = next(b for b in summary["built"] if b["fact"] == "orders")
         self.assertTrue(os.path.exists(orders["tdsx"]))
         self.assertGreaterEqual(orders["kpis_ok"], 4)  # R-01, R-02, R-03, R-06 (+ helpers)
@@ -246,6 +259,44 @@ class RetailProject(unittest.TestCase):
             vals = {v["id"]: v for v in json.load(f)["kpi_values"]}
         self.assertAlmostEqual(vals["R-01"]["value"], sum(q * p for _, _, _, _, q, p, _ in ORDERS))
         self.assertEqual(vals["R-01"]["format"], "amount")
+
+    def test_7_kpi_summary_table(self):
+        """The BRD dashboards' data source: every KPI over additive parts, distinct counts via a carried key."""
+        try:
+            from tableauhyperapi import Connection, HyperProcess, Telemetry
+        except ImportError:
+            self.skipTest("tableauhyperapi not installed")
+        self.parse_inputs()
+        plan = self.build(self.OVERRIDES, self.CONFIG)
+        mart = plan["kpi_mart"]
+        self.assertEqual(mart["left_out"], [])
+        self.assertEqual(mart["key_columns"], ["orders__order_id"])            # for COUNTD(order_id)
+        f = {k["id"]: k["formula"] for k in mart["kpis"]}
+        self.assertEqual(f["R-02"], "COUNTD([orders__order_id])")
+        self.assertIn("/", f["R-05"])                                         # cross-fact ratio rebuilt from parts
+        d = plan["dashboards"][0]
+        self.assertEqual([k["status"] for k in d["kpis"]], ["ok", "ok", "ok", "ok", "unknown"])
+        self.assertTrue(any("heatmap" in n["why"] for n in d["not_built"]))   # unsupported visual is reported
+        out = os.path.join(self.work, "ds_mart")
+        run("build_semantic_datasource.py", "--plan", os.path.join(self.work, "semantic", "semantic_plan.json"),
+            "--env", os.path.join(self.dir, ".env"), "--mode", "hyper", "--out-dir", out, "--facts", "kpi_mart")
+        folder = os.path.join(out, "kpi_mart")
+        with HyperProcess(Telemetry.DO_NOT_SEND_USAGE_DATA_TO_TABLEAU) as hp, \
+                Connection(hp.endpoint, os.path.join(folder, "retail_sales_kpi_mart.hyper")) as c:
+            q = lambda sql: c.execute_scalar_query(sql)  # noqa: E731
+            parts = {x["metric"]: x["formula"] for x in mart["kpis"]}
+            revenue_col = parts["revenue"].split("[")[1].split("]")[0]
+            self.assertAlmostEqual(q(f'SELECT SUM("{revenue_col}") FROM "Extract"."kpi_mart"'),
+                                   sum(qq * p for _, _, _, _, qq, p, _ in ORDERS))
+            self.assertEqual(q('SELECT COUNT(DISTINCT "orders__order_id") FROM "Extract"."kpi_mart"'), len(ORDERS))
+            months = q("SELECT COUNT(DISTINCT \"period\") FROM \"Extract\".\"kpi_mart\" WHERE \"fact\" = 'orders'")
+            self.assertEqual(months, 3)
+        with open(os.path.join(folder, "semantic_plan.json"), encoding="utf-8") as fh:
+            mp = json.load(fh)
+        # the dashboards see the summary table's own columns
+        self.assertEqual({f["label"]: f["stars"]["kpi_mart"]["column"] for f in mp["filters"]},
+                         {"Order period": "period", "Region": "region", "Category": "category"})
+        self.assertEqual(mp["dashboards"][0]["visuals"][1]["by"], ["region", "category"])
 
 
 if __name__ == "__main__":
