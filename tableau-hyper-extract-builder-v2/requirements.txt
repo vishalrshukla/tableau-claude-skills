@@ -1,0 +1,16 @@
+pandas
+openpyxl
+python-dotenv
+tableauhyperapi
+
+# DB drivers are NOT listed here -- db_connect.py installs whichever one is
+# actually needed (psycopg2-binary for Postgres, oracledb for Oracle, pyodbc
+# + an OS-level ODBC driver for SQL Server) the first time a database source
+# is used, so machines that only ever use file sources don't need them.
+
+# v2 semantic layer
+pyyaml
+jsonschema
+matplotlib
+# optional: SQL syntax checks in validate_semantic_model.py
+# sqlglot
