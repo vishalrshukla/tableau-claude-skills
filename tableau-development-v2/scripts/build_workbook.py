@@ -30,6 +30,17 @@ from validate_twb import validate
 DB_CLASSES = {"postgres", "oracle", "sqlserver", "mysql", "redshift", "snowflake", "bigquery", "sqlproxy"}
 
 
+def cli_filters(model, text):
+    out = []
+    for ref in [t.strip() for t in text.split(",") if t.strip()]:
+        f = model.find_field(ref) or next((x for x in model.fields if x.display.lower() == ref.lower()), None)
+        if f is None:
+            raise SelectionError(f"filter field '{ref}' is not in the data source")
+        out.append({"field": f.name, "name": f.display.replace("_", " ").capitalize(),
+                    "kind": "date" if f.datatype in ("date", "datetime") else "categorical", "snapshot": False})
+    return out
+
+
 def find_catalog(ds_path, explicit):
     if explicit:
         with open(explicit, encoding="utf-8") as fh:
@@ -92,6 +103,8 @@ def main():
     ap.add_argument("--no-validate", action="store_true", help="write the workbook even if validation fails (not recommended)")
     ap.add_argument("--dashboard", nargs="?", const="", default=None, metavar="TITLE",
                     help="also assemble a dashboard: KPI cards on top, then one trend and one comparison per KPI")
+    ap.add_argument("--filters", help="dashboard filters: comma-separated fields, or 'none' (default: the filters "
+                    "the semantic plan / BRD lists for this data source)")
     ap.add_argument("--dashboard-subtitle", default="", help="short note under the dashboard title (e.g. the date basis)")
     ap.add_argument("--kpi-info", action="append", help="extra KPI document (calcs.json / kpis.json) if not next to the data source")
     args = ap.parse_args()
@@ -120,6 +133,8 @@ def main():
         if args.dashboard is not None:
             title = args.dashboard or f"{model.name or 'KPI'} dashboard"
             plan["dashboard"] = {"name": title[:60], "title": title, "subtitle": args.dashboard_subtitle}
+        if args.filters:
+            plan["filters"] = [] if args.filters.strip().lower() == "none" else cli_filters(model, args.filters)
         xml, sheets, skipped = build_workbook(model, plan)
     except (DataSourceError, SelectionError, BuildError) as e:
         print(f"ERROR: {e}", file=sys.stderr)

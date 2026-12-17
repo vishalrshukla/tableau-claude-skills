@@ -52,7 +52,7 @@ def discover_sidecars(ds_path, explicit=None):
             dirs.append(d)
     found = []
     for d in dirs:
-        for fn in ("calcs.json", "kpis.json", "documented_kpis.json", "semantic_plan.json"):
+        for fn in ("calcs.json", "kpis.json", "documented_kpis.json", "semantic_plan.json", "kpi_values.json"):
             p = os.path.join(d, fn)
             if os.path.isfile(p) and p not in found:
                 found.append(p)
@@ -76,6 +76,8 @@ def load_sidecars(paths):
         if isinstance(data, dict) and isinstance(data.get("metrics"), list) and isinstance(data.get("datasets"), list):
             # semantic_plan.json from tableau-hyper-extract-builder-v2: KPI definitions, direction and group,
             # plus which date fields are snapshot dates (semi-additive data)
+            if data.get("filters"):
+                recs.append({"kind": "filters", "filters": data["filters"], "source": base})
             for d in data["datasets"]:
                 if d.get("snapshot") and d.get("time_field"):
                     recs.append({"kind": "snapshot_date", "field": d["time_field"], "dataset": d["name"], "source": base})
@@ -86,6 +88,12 @@ def load_sidecars(paths):
                              "definition": m.get("definition"), "grain": None, "formula": None,
                              "note": None, "status": None, "direction": m.get("direction"),
                              "group": m.get("group"), "snapshot": m.get("snapshot"),
+                             "from_plan": True, "source": base})
+            continue
+        if isinstance(data, dict) and isinstance(data.get("kpi_values"), list):     # kpi_values.json (v2 extract builder)
+            for v in data["kpi_values"]:
+                recs.append({"id": v.get("id"), "name": v.get("name"), "internal": None, "value": v.get("value"),
+                             "chart_max": v.get("chart_max"), "value_format": v.get("format"),
                              "from_plan": True, "source": base})
             continue
         if isinstance(data, dict) and isinstance(data.get("calcs"), list):          # v2 calcs.json
@@ -227,6 +235,28 @@ def _date_record(field, snapshot_fields=()):
             "score": score, "note": note, "default_grain": DEFAULT_GRAIN, "snapshot": declared}
 
 
+# ---------- dashboard filters (from the semantic plan, i.e. the BRD) ----------
+
+def resolve_filters(model, recs):
+    """Map the semantic plan's filters to this data source's fields. The plan lists, per fact star, the table and
+    column of each filter; the star whose fact table is in this data source is the one that applies."""
+    specs = next((r["filters"] for r in recs if r.get("kind") == "filters"), [])
+    out = []
+    for spec in specs:
+        stars = spec.get("stars") or {}
+        star = next((stars[f] for f in stars if f in model.tables), None)
+        if not star:
+            continue
+        field = next((f for f in model.fields if f.table == star["table"] and f.physical == star["column"]), None)
+        field = field or model.find_field(star["column"])
+        if field is None or field.hidden:
+            continue
+        out.append({"field": field.name, "name": spec.get("label") or humanize(field.display),
+                    "kind": "date" if field.datatype in DATE_TYPES else "categorical",
+                    "snapshot": bool(star.get("snapshot")), "source": "semantic_plan.json"})
+    return out
+
+
 # ---------- main ----------
 
 def build_catalog(model, sidecar_paths=None, include_base_measures=False):
@@ -267,6 +297,9 @@ def build_catalog(model, sidecar_paths=None, include_base_measures=False):
             "source_doc": (sidecar or {}).get("source"),
             "direction": (sidecar or {}).get("direction"),
             "group": (sidecar or {}).get("group"),
+            "value": (sidecar or {}).get("value"),          # today's value, when the data-source build measured it
+            "chart_max": (sidecar or {}).get("chart_max"),  # the largest value a chart mark is likely to show
+            "value_format": (sidecar or {}).get("value_format"),
         }
         kpis.append(kpi)
 
@@ -382,6 +415,8 @@ def build_catalog(model, sidecar_paths=None, include_base_measures=False):
     if not dates:
         warnings.append("No date fields were found, so trend charts are unavailable.")
 
+    filters = resolve_filters(model, recs)
+
     conn = model.connections
     return {
         "schema": SCHEMA,
@@ -400,6 +435,7 @@ def build_catalog(model, sidecar_paths=None, include_base_measures=False):
         "grains": [{"key": g, "label": v[2]} for g, v in GRAINS.items()],
         "default_grain": DEFAULT_GRAIN,
         "not_in_datasource": uniq,
+        "filters": filters,
         "skipped_fields": skipped,
         "warnings": warnings,
     }

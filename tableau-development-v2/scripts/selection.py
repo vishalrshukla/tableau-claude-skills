@@ -208,4 +208,5 @@ def resolve_plan(catalog, sel):
     # a date the semantic layer marks as a snapshot date: cards and comparisons read the latest snapshot only
     snapshot = next((d for d in catalog.get("dates", []) if d.get("snapshot")), None)
     return {"kpis": kpi_entries, "dimensions": dim_entries, "trends": trend_entries,
-            "name": sel.get("workbook_name"), "warnings": warnings, "snapshot_date": snapshot}
+            "name": sel.get("workbook_name"), "warnings": warnings, "snapshot_date": snapshot,
+            "filters": catalog.get("filters", [])}

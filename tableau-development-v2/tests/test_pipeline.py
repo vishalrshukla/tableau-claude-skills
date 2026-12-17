@@ -297,6 +297,111 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("different version", r.stderr)
 
 
+class NumberFormats(unittest.TestCase):
+    """K / Mn / Bn units come from the size the data-source build measured (kpi_values.json)."""
+
+    def fmt(self, **k):
+        from twb_builder import number_format
+        return number_format(k)
+
+    def test_units(self):
+        self.assertEqual(self.fmt(value=428488422.8), "n#,##0,,.0Mn;-#,##0,,.0Mn")
+        self.assertEqual(self.fmt(value=5892985.4), "n#,##0,,.00Mn;-#,##0,,.00Mn")
+        self.assertEqual(self.fmt(value=1.04e9), "n#,##0,,,.00Bn;-#,##0,,,.00Bn")
+        self.assertEqual(self.fmt(value=42191), "n#,##0,.0K;-#,##0,.0K")
+        self.assertEqual(self.fmt(value=-3.6e6), "n#,##0,,.00Mn;-#,##0,,.00Mn")
+        self.assertEqual(self.fmt(value=12.5), "n#,##0.00")
+
+    def test_chart_size_wins_and_kinds(self):
+        # a flow KPI: the card total is 1.04 Bn but monthly marks are ~120 Mn, so Mn reads well everywhere
+        self.assertIn("Mn", self.fmt(value=1.04e9, chart_max=1.2e8))
+        self.assertEqual(self.fmt(value=0.101, value_format="percent"), "p0.0%")
+        self.assertEqual(self.fmt(value=150.6, value_format="days"), "n#,##0")
+        self.assertEqual(self.fmt(value=2.4, value_format="ratio"), "n#,##0.00")
+        self.assertEqual(self.fmt(value=5e6, format="p0.00%"), "p0.00%")   # a percent format on the field wins
+        self.assertIsNone(self.fmt())                                     # size unknown: leave Tableau's default
+
+
+@unittest.skipUnless(HAVE_HYPER, "needs tableauhyperapi to build the fixture extract")
+class SemanticPlanDashboard(unittest.TestCase):
+    """A v2 data source arrives with semantic_plan.json (KPI meta, BRD filters, snapshot date) and kpi_values.json."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="tdev_sem_")
+        cls.tdsx = fixtures.make_tdsx(cls.tmp)
+        plan = {"datasets": [{"name": "inventory_balance", "time_field": "as_of_date", "snapshot": True}],
+                "metrics": [{"id": "INV020", "kpi_name": "Inventory Value", "status": "ok", "direction": "neutral",
+                             "group": "Stock", "definition": "Stock value at standard cost."}],
+                "filters": [
+                    {"label": "Reference date", "kind": "date", "time": True,
+                     "stars": {"inventory_balance": {"table": "inventory_balance", "column": "as_of_date", "snapshot": True}}},
+                    {"label": "Category", "kind": "categorical", "time": False,
+                     "stars": {"inventory_balance": {"table": "item_category", "column": "category_name"}}},
+                    {"label": "Not here", "kind": "categorical", "time": False,
+                     "stars": {"other_fact": {"table": "x", "column": "y"}}}]}
+        with open(os.path.join(cls.tmp, "semantic_plan.json"), "w", encoding="utf-8") as f:
+            json.dump(plan, f)
+        with open(os.path.join(cls.tmp, "kpi_values.json"), "w", encoding="utf-8") as f:
+            json.dump({"kpi_values": [{"id": "INV020", "name": "Inventory Value", "value": 428488422.8,
+                                       "chart_max": 428488422.8, "format": "amount"}]}, f)
+        cls.model = load_datasource(cls.tdsx)
+        cls.catalog = analyze.build_catalog(cls.model)
+        sel = selection.selection_from_cli(cls.catalog, "INV001,INV020", "warehouse_id", ["as_of_date:month"])
+        cls.plan = selection.resolve_plan(cls.catalog, sel)
+        cls.plan["dashboard"] = {"name": "Stock", "title": "Stock", "subtitle": ""}
+        cls.xml, cls.sheets, _ = build_workbook(cls.model, cls.plan)
+        cls.root = etree.fromstring(cls.xml.encode("utf-8"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_catalog_reads_filters_values_and_snapshot(self):
+        self.assertEqual([(f["name"], f["field"], f["snapshot"]) for f in self.catalog["filters"]],
+                         [("Reference date", "[as_of_date]", True), ("Category", "[category_name]", False)])
+        k = next(k for k in self.catalog["kpis"] if k["id"] == "INV020")
+        self.assertEqual((k["value"], k["direction"]), (428488422.8, "neutral"))
+        self.assertTrue(next(d for d in self.catalog["dates"] if d["field"] == "[as_of_date]")["snapshot"])
+
+    def test_validates(self):
+        res = validate_twb.validate(self.xml.encode("utf-8"))
+        self.assertEqual(res["errors"], [], res["errors"][:5])
+
+    def test_number_format_on_the_kpi_column(self):
+        col = next(c for c in self.root.find("datasources/datasource").findall("column") if c.get("name") == "[Calculation_0000000000000020]"
+                   or c.get("caption") == "Inventory Value")
+        self.assertEqual(col.get("default-format"), "n#,##0,,.0Mn;-#,##0,,.0Mn")
+
+    def test_date_filter_is_one_shared_context_filter(self):
+        shared = self.root.findall("shared-views/shared-view/filter")
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0].get("context"), "true")
+        self.assertTrue(shared[0].get("column").endswith("[none:as_of_date:nk]"))
+        # no worksheet carries its own as_of_date filter, but every one lists the field
+        for ws in self.root.findall("worksheets/worksheet"):
+            cols = [f.get("column") for f in ws.iter("filter")]
+            self.assertFalse(any(c.endswith("[none:as_of_date:nk]") for c in cols), ws.get("name"))
+            self.assertTrue(any(c.text.endswith("[none:as_of_date:nk]") for c in ws.iter("column") if c.text), ws.get("name"))
+
+    def test_category_filter_is_on_every_sheet_with_one_group(self):
+        groups = set()
+        for ws in self.root.findall("worksheets/worksheet"):
+            f = [f for f in ws.iter("filter") if f.get("column").endswith("[none:category_name:nk]")]
+            self.assertEqual(len(f), 1, ws.get("name"))
+            groups.add(f[0].get("filter-group"))
+        self.assertEqual(len(groups), 1)
+
+    def test_latest_snapshot_calc_and_filter_zones(self):
+        calc = [c for c in self.root.find("datasources/datasource").findall("column") if c.get("name") == "[Calculation_latest_snapshot]"]
+        self.assertEqual(calc[0].find("calculation").get("formula"), "[as_of_date] = {FIXED : MAX([as_of_date])}")
+        zones = [z for z in self.root.iter("zone") if z.get("type-v2") == "filter"]
+        self.assertEqual(len(zones), 2)
+        self.assertEqual({z.get("mode") for z in zones}, {"checkdropdown"})
+        cap = {c.get("name"): c.get("caption") for c in self.root.find("datasources/datasource").findall("column")}
+        self.assertEqual((cap["[as_of_date]"], cap["[category_name]"]), ("Reference date", "Category"))
+
+
 class DataSourceProblems(unittest.TestCase):
     def test_bare_connection_gets_a_helpful_error(self):
         tmp = tempfile.mkdtemp(prefix="tdev_bare_")

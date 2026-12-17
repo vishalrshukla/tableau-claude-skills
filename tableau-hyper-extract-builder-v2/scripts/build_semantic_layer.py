@@ -755,6 +755,7 @@ def build(args):
         "stars": {f: graph.star(f) for f in sorted(graph.facts)},
         "relationships_left_out": [{"from": r["many"], "to": r["one"], "pairs": r["pairs"]} for r in skipped],
         "metrics": records,
+        "filters": resolve_filters(config.get("filters") or [], datasets, graph),
         "tables_missing": missing,
         "notes": graph.notes,
     }
@@ -762,6 +763,31 @@ def build(args):
         json.dump(plan, f, indent=2, default=str)
     write_report(os.path.join(args.out_dir, "KPI_semantic_report.md"), plan)
     return plan
+
+
+def resolve_filters(entries, datasets, graph):
+    """Dashboard filters from semantic_config.json (written from the BRD). Each entry is either
+    {"label", "table", "column"} for a dimension column, or {"label", "time": true} for each fact's own
+    time field (a "reference date"). Returns them with, per fact star, whether that star can use them."""
+    out = []
+    for e in entries:
+        label = e.get("label") or e.get("column") or "Date"
+        if e.get("time"):
+            per = {f: datasets[f].time_field for f in graph.facts if datasets[f].time_field}
+            out.append({"label": label, "kind": "date", "time": True,
+                        "stars": {f: {"table": f, "column": c, "snapshot": bool(datasets[f].snapshot)} for f, c in per.items()}})
+            continue
+        t, c = e.get("table"), e.get("column")
+        if t not in datasets or not datasets[t].has(c):
+            graph.notes.append(f"filter '{label}': {t}.{c} is not a column of the tables in scope; left out")
+            continue
+        kind = "date" if datasets[t].type_of(c) in ("date", "datetime") else "categorical"
+        stars = {f: {"table": t, "column": c} for f in graph.facts if t in graph.star(f)}
+        if not stars:
+            graph.notes.append(f"filter '{label}': no fact table reaches {t}; left out")
+            continue
+        out.append({"label": label, "kind": kind, "time": False, "stars": stars})
+    return out
 
 
 def norm_direction(raw):

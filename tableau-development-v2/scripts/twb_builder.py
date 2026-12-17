@@ -167,6 +167,35 @@ def card_style(field_ref=None, number_format=None):
             '          </style-rule>\n' + _CARD_DIV)
 
 
+UNITS = ((1e12, "Tn", 4), (1e9, "Bn", 3), (1e6, "Mn", 2), (1e3, "K", 1))
+
+
+def number_format(k):
+    """Tableau number format for a KPI: K / Mn / Bn / Tn picked from the size the data-source build measured
+    (kpi_values.json), a percentage for rates. None when the size is unknown. A percent / currency format already
+    on the field wins."""
+    own = k.get("format") or ""
+    if own.startswith(("p", "c")):
+        return own
+    v = k.get("chart_max") if k.get("chart_max") is not None else k.get("value")
+    try:
+        a = abs(float(v))
+    except (TypeError, ValueError):
+        return None
+    kind = (k.get("value_format") or "").lower()
+    if kind == "percent":
+        return "p0.0%" if a <= 1.5 else "n#,##0.0"
+    if kind == "days":
+        return "n#,##0"
+    if kind == "ratio":
+        return "n#,##0.00"
+    for size, suffix, commas in UNITS:
+        if a >= size:
+            body = f"#,##0{',' * commas}.{'00' if a / size < 10 else '0'}{suffix}"
+            return f"n{body};-{body}"
+    return "n#,##0.00" if a < 100 else "n#,##0"
+
+
 def card_label(field_ref, size=20):
     """The card's number is drawn as a mark label, as in a card verified in Tableau 2026.2: a big cell value
     that is wider than the cell turns into ######, a label does not."""
@@ -219,6 +248,40 @@ _PLAIN_STYLE = ("<zone-style><format attr='border-color' value='#000000' /><form
                 "<format attr='border-width' value='0' /><format attr='margin' value='2' /></zone-style>")
 
 
+LATEST_SNAPSHOT = "[Calculation_latest_snapshot]"
+
+
+def latest_snapshot_column(date_field):
+    """A workbook calculated field: TRUE on rows of the latest snapshot date. FIXED is computed after context
+    filters, so with the reference-date filter in context it means 'latest within the selection'. Filtering on this
+    field (not on the date itself) leaves the date column with one filter, which Tableau can share across sheets."""
+    el = etree.Element("column")
+    for k, v in (("caption", "Latest snapshot"), ("datatype", "boolean"), ("name", LATEST_SNAPSHOT),
+                 ("role", "dimension"), ("type", "nominal")):
+        el.set(k, v)
+    calc = etree.SubElement(el, "calculation")
+    calc.set("class", "tableau")
+    calc.set("formula", f"{date_field.name} = {{FIXED : MAX({date_field.name})}}")
+    return el
+
+
+def _true_filter(ds, inst):
+    return (f'          <filter class="categorical" column={qa(_ref(ds, inst))}>\n'
+            f'            <groupfilter function="member" level={qa(inst)} member="true" user:ui-domain="database" '
+            f'user:ui-enumeration="inclusive" user:ui-marker="enumerate" />\n'
+            f'          </filter>')
+
+
+def _dash_filter(ds, inst, group, context=False):
+    """A dashboard-wide quick filter: the same categorical filter, with the same filter-group, on every sheet it
+    applies to (the pattern of a dashboard verified in Tableau 2026.2). A context filter is applied before Top N."""
+    ctx = ' context="true"' if context else ""
+    return (f'          <filter class="categorical" column={qa(_ref(ds, inst))}{ctx} filter-group="{group}">\n'
+            f'            <groupfilter function="level-members" level={qa(inst)} user:ui-enumeration="all" '
+            f'user:ui-marker="enumerate" />\n'
+            f'          </filter>')
+
+
 def plan_dashboard(sheets, cards_per_row=4, charts_per_row=2, max_charts=8):
     """Rows of sheet names: KPI cards first, then one comparison and one trend per KPI, in KPI order."""
     cards = [s["name"] for s in sheets if s["analysis"] == "KPI card"]
@@ -234,8 +297,10 @@ def plan_dashboard(sheets, cards_per_row=4, charts_per_row=2, max_charts=8):
     return rows
 
 
-def dashboard_xml(name, title, subtitle, rows, ds, ds_caption):
-    heights = {"title": 60, "card": 140, "chart": 300}
+def dashboard_xml(name, title, subtitle, rows, ds, ds_caption, filter_zones=(), deps_xml=""):
+    heights = {"title": 60, "filters": 56, "card": 140, "chart": 300}
+    if filter_zones:
+        rows = [("filters", list(filter_zones))] + list(rows)
     total = heights["title"] + sum(heights[k] for k, _ in rows)
     ids = iter(range(3, 10_000))
     y = 0
@@ -257,6 +322,15 @@ def dashboard_xml(name, title, subtitle, rows, ds, ds_caption):
     for kind, names in rows:
         h = unit(heights[kind])
         width = 100000 // max(1, len(names))
+        if kind == "filters":
+            inner = "".join(
+                f"<zone h='{h}' id='{next(ids)}' w='{width}' x='{i * width}' y='{row_y}' mode={qa(mode)} "
+                f"name={qa(sheet)} param={qa(ref)} type-v2='filter'>{_PLAIN_STYLE}</zone>"
+                for i, (sheet, ref, mode) in enumerate(names))
+            parts.append(f"<zone h='{h}' id='{next(ids)}' w='100000' x='0' y='{row_y}' param='horz' "
+                         f"type-v2='layout-flow' fixed-size='{heights[kind]}' is-fixed='true'>{inner}</zone>")
+            row_y += h
+            continue
         inner = "".join(
             f"<zone h='{h}' id='{next(ids)}' w='{width}' x='{i * width}' y='{row_y}' name={qa(n)}>"
             f"<layout-cache minheight='60' minwidth='120' type-h='scalable' type-w='scalable' />{_ZONE_STYLE}</zone>"
@@ -271,7 +345,7 @@ def dashboard_xml(name, title, subtitle, rows, ds, ds_caption):
             f"</formatted-text></title></layout-options>"
             f"<size maxheight='{total}' maxwidth='{DASH_WIDTH}' minheight='{total}' minwidth='{DASH_WIDTH}' sizing-mode='fixed' />"
             f"<datasources><datasource caption={qa(ds_caption)} name={qa(ds)} /></datasources>"
-            + zones + f"<simple-id uuid={qa(det_uuid('dashboard', ds, name))} /></dashboard>")
+            + deps_xml + zones + f"<simple-id uuid={qa(det_uuid('dashboard', ds, name))} /></dashboard>")
 
 
 def dashboard_window_xml(name, ds, sheet_names):
@@ -312,11 +386,25 @@ def flatten_feature_flags(root):
                     el.set(am.group(2), value)
 
 
-def workbook_datasource(model, ds_name):
+def workbook_datasource(model, ds_name, formats=None, captions=None, extra_columns=()):
     """A copy of the .tds <datasource> shaped for a workbook: named `federated.<id>`, tds-only
     attributes and the .tds manifest dropped. Everything else (connection, fields, KPI calculations) is untouched."""
     ds = copy.deepcopy(model.root)
     caption = model.name
+    for col in ds.iter("{*}column", "column"):
+        if formats and col.get("name") in formats:
+            col.set("default-format", formats[col.get("name")])
+        if captions and col.get("name") in captions:
+            col.set("caption", captions[col.get("name")])
+    if extra_columns:
+        cols = [c for c in ds if isinstance(c.tag, str) and etree.QName(c).localname == "column"]
+        anchor = cols[-1] if cols else None
+        for el in extra_columns:
+            if anchor is not None:
+                anchor.addnext(el)
+                anchor = el
+            else:
+                ds.append(el)
     for attr in ("formatted-name", "caption", "name"):
         ds.attrib.pop(attr, None)
     for child in list(ds):
@@ -358,7 +446,32 @@ def unique_sheet_name(base, used):
 def build_workbook(model, plan):
     """plan: dict from selection.resolve_plan. Returns (xml_text, sheets, skipped)."""
     ds_name = federated_name(model.fingerprint + "|" + (model.name or ""))
-    ds_xml, ds_caption = workbook_datasource(model, ds_name)
+    formats = {}
+    for entry in plan["kpis"]:
+        k = entry["kpi"]
+        fmt = number_format(k)
+        f = model.find_field(k["field"])
+        if fmt and f is not None:
+            formats[f.name] = fmt
+            f.default_format = fmt  # worksheet dependencies repeat the column's format
+    # dashboard filters show the field's name, so give filter fields the BRD's label (in this workbook only)
+    captions = {}
+    for flt in (plan.get("filters") or []) if plan.get("dashboard") else []:
+        f = model.find_field(flt["field"])
+        if f is not None and flt.get("name"):
+            captions[f.name] = flt["name"]
+            f.caption = flt["name"]
+    snap = plan.get("snapshot_date")
+    extra = []
+    if snap and model.find_field(snap["field"]) is not None:
+        el = latest_snapshot_column(model.find_field(snap["field"]))
+        extra.append(el)
+        if model.find_field(LATEST_SNAPSHOT) is None:
+            from tds_reader import Field
+            lf = Field(copy.deepcopy(el))
+            model.fields.append(lf)
+            model.by_name[lf.name] = lf
+    ds_xml, ds_caption = workbook_datasource(model, ds_name, formats, captions, extra)
     used_names, sheets, skipped, sheet_xml = set(), [], [], []
 
     def fld(ref):
@@ -372,16 +485,41 @@ def build_workbook(model, plan):
         a = k["agg"]
         return deps.instance(f, a["derivation"], a["prefix"], "quantitative")
 
-    snap = plan.get("snapshot_date")
+    filt = plan.get("filters") if plan.get("dashboard") else []
+    filter_zone = {}  # filter-group -> [(sheet that carries it, field reference, zone mode)]
+
+    def filter_instance(deps, flt):
+        f = fld(flt["field"])
+        if flt["kind"] == "date":
+            # the date as a list of values: exact dates for a snapshot (pick one), months for anything else
+            return deps.instance(f, "None", "none", "nominal") if flt.get("snapshot") else deps.instance(f, "MY", "my", "ordinal")
+        return deps.instance(f, "None", "none", "nominal")
+
+    def dash_filters(deps, kind, sheet, taken=()):
+        """The dashboard's filters for one sheet. Categorical filters: the same filter with the same filter-group on
+        every sheet. Date filters: one data-source-wide filter (<shared-views>, written once for the workbook), so
+        each sheet only lists the field; for a snapshot date it is a context filter, so 'latest snapshot' on cards
+        and bars means latest within the selection. Both patterns were checked in Tableau 2026.3."""
+        xs, refs = [], []
+        for g, flt in enumerate(filt, start=1):
+            inst = filter_instance(deps, flt)
+            ref = _ref(ds_name, inst)
+            if ref in taken:
+                continue  # the sheet already filters this field (Top N); one filter per field
+            if flt["kind"] != "date":
+                xs.append(_dash_filter(ds_name, inst, g))
+            refs.append(ref)
+            mode = "checkdropdown"
+            filter_zone.setdefault(g, []).append((sheet, ref, mode))
+        return "\n".join(xs), refs
 
     def latest_snapshot(deps):
-        """Filter to the latest snapshot (Top 1 snapshot date by its MAX), so stock KPIs are not added up across
-        snapshots. Uses the same Top N filter XML as the comparison sheets."""
+        """Filter to the latest snapshot (the 'Latest snapshot' calculated field is TRUE), so stock KPIs are not
+        added up across snapshots."""
         if not snap:
             return "", []
-        f = fld(snap["field"])
-        inst = deps.instance(f, "None", "none", "nominal")
-        return _top_n_filter(ds_name, inst, 1, f"MAX({f.name})"), [_ref(ds_name, inst)]
+        inst = deps.instance(fld(LATEST_SNAPSHOT), "None", "none", "nominal")
+        return _true_filter(ds_name, inst), [_ref(ds_name, inst)]
 
     def top_n_expression(k):
         """What 'Top N by' ranks on. Base / per-row measures are ranked by SUM/AVG of the field (the form Tableau
@@ -401,11 +539,14 @@ def build_workbook(model, plan):
             inst = kpi_instance(deps, k)
             snap_filter, snap_slices = latest_snapshot(deps)
             name = unique_sheet_name(f"{kid} {kname}", used_names)
+            dash_xml_f, dash_slices = dash_filters(deps, "card", name, snap_slices)
+            snap_filter = "\n".join(x for x in (snap_filter, dash_xml_f) if x)
+            snap_slices = snap_slices + dash_slices
             sheet_xml.append(worksheet_xml(
                 name=name, title=kname + (" (latest snapshot)" if snap else ""), title_size=12, ds=ds_name,
                 ds_caption=ds_caption, deps=deps, filter_xml=snap_filter, slices=snap_slices,
                 rows="", cols="", mark="Text", encodings=[f'<text column={qa(_ref(ds_name, inst))} />'],
-                table_style=card_style(_ref(ds_name, inst), k.get("format") or (
+                table_style=card_style(_ref(ds_name, inst), formats.get(fld(k["field"]).name) or k.get("format") or (
                     "n#,##0" if k.get("shape") == "additive" else None)),
                 customized_label=card_label(_ref(ds_name, inst)), pane_style=_CARD_LABELS,
                 sheet_key=f"{base_key}|card"))
@@ -438,7 +579,12 @@ def build_workbook(model, plan):
                 horizontal = (chart == "bar")
                 rows, cols = (_ref(ds_name, dinst), _ref(ds_name, kinst)) if horizontal else (_ref(ds_name, kinst), _ref(ds_name, dinst))
                 name = unique_sheet_name(f"{kid} {kname} by {d['name']}", used_names)
-                title = (f"{kname} by {d['name']}" + (f" (Top {top_n})" if slices and slices[0] == _ref(ds_name, dinst) else "")
+                dxf, dsl = dash_filters(deps, "comparison", name, slices)
+                top_applied = bool(slices) and slices[0] == _ref(ds_name, dinst)
+                if dxf:
+                    filter_xml = "\n".join(x for x in (filter_xml, dxf) if x)
+                    slices = slices + dsl
+                title = (f"{kname} by {d['name']}" + (f" (Top {top_n})" if top_applied else "")
                          + (" (latest snapshot)" if snap else ""))
                 sheet_xml.append(worksheet_xml(
                     name=name, title=title, title_size=14, ds=ds_name, ds_caption=ds_caption, deps=deps,
@@ -446,7 +592,7 @@ def build_workbook(model, plan):
                     slices=slices, pane_style=_LABELS_ON, sheet_key=f"{base_key}|cmp|{d['field']}"))
                 sheets.append({"name": name, "kpi": kid, "analysis": f"Comparison by {d['name']}",
                                "chart": CHART_TYPES[chart]["label"]
-                               + (f", Top {top_n}" if slices and slices[0] == _ref(ds_name, dinst) else "")
+                               + (f", Top {top_n}" if top_applied else "")
                                + (", latest snapshot" if snap else ""),
                                "fields": [k["field"], d["field"]]})
 
@@ -461,15 +607,33 @@ def build_workbook(model, plan):
                 tinst = deps.instance(fld(date["field"]), deriv, prefix, "quantitative")
                 name = unique_sheet_name(f"{kid} {kname} trend - {date['name']} ({glabel})", used_names)
                 labels = _LABELS_ON if (chart == "column" and grain in ("year", "quarter")) else ""
+                dxf, dsl = dash_filters(deps, "trend", name)
                 sheet_xml.append(worksheet_xml(
                     name=name, title=f"{kname} by {date['name']} ({glabel})", title_size=14, ds=ds_name,
                     ds_caption=ds_caption, deps=deps, rows=_ref(ds_name, kinst), cols=_ref(ds_name, tinst),
+                    filter_xml=dxf, slices=dsl,
                     mark=CHART_TYPES[chart]["mark"], pane_style=labels, sheet_key=f"{base_key}|trend|{date['field']}|{grain}"))
                 sheets.append({"name": name, "kpi": kid, "analysis": f"Trend by {date['name']} ({glabel})",
                                "chart": CHART_TYPES[chart]["label"], "fields": [k["field"], date["field"]]})
 
     if not sheets:
         raise BuildError("nothing to build: the selection produced no worksheets")
+
+    shared = ""
+    date_filters = [f for f in filt if f["kind"] == "date"]
+    if date_filters:
+        sdeps = Deps(model)
+        fx = []
+        for flt in date_filters:
+            inst = filter_instance(sdeps, flt)
+            ctx = ' context="true"' if flt.get("snapshot") else ""
+            fx.append(f'      <filter class="categorical" column={qa(_ref(ds_name, inst))}{ctx}>\n'
+                      f'        <groupfilter function="level-members" level={qa(inst)} user:ui-enumeration="all" '
+                      f'user:ui-marker="enumerate" />\n      </filter>')
+        shared = ('  <shared-views>\n'
+                  f'    <shared-view name={qa(ds_name)}>\n'
+                  f'      <datasources>\n        <datasource caption={qa(ds_caption)} name={qa(ds_name)} />\n      </datasources>\n'
+                  + sdeps.xml(ds_name, 6) + "\n" + "\n".join(fx) + '\n    </shared-view>\n  </shared-views>\n')
 
     # Only the plain-named features this file actually uses, exactly as Tableau lists them in its own 18.1
     # workbooks: simple-id elements on worksheets/windows, and computed-sort sorts.
@@ -486,9 +650,17 @@ def build_workbook(model, plan):
     if dash:
         rows = plan_dashboard(sheets)
         dname = unique_sheet_name(dash.get("name") or "Dashboard", used_names)
-        dash_xml = ('  <dashboards>\n' + dashboard_xml(dname, dash.get("title") or dname, dash.get("subtitle") or "",
-                                                     rows, ds_name, ds_caption) + '\n  </dashboards>\n')
         on_dash = [n for _, names in rows for n in names]
+        zones, ddeps = [], Deps(model)
+        for g in sorted(filter_zone):
+            carriers = filter_zone[g]
+            sheet, ref, mode = next((c for c in carriers if c[0] in on_dash), carriers[0])
+            zones.append((sheet, ref, mode))
+            filter_instance(ddeps, filt[g - 1])
+        dash_xml = ('  <dashboards>\n' + dashboard_xml(dname, dash.get("title") or dname, dash.get("subtitle") or "",
+                                                     rows, ds_name, ds_caption, zones,
+                                                     ddeps.xml(ds_name, 0) if zones else "")
+                    + '\n  </dashboards>\n')
         windows = "\n".join([dashboard_window_xml(dname, ds_name, on_dash)]
                             + [window_xml(s["name"], ds_name, False) for s in sheets])
         sheets.append({"name": dname, "kpi": "", "analysis": "Dashboard",
@@ -503,6 +675,7 @@ def build_workbook(model, plan):
         '    <preference name="ui.shelf.height" value="26" />\n'
         '  </preferences>\n'
         '  <datasources>\n' + ds_xml + '\n  </datasources>\n'
+        + shared +
         '  <worksheets>\n' + "\n".join(sheet_xml) + '\n  </worksheets>\n'
         + dash_xml +
         '  <windows source-height="30">\n' + windows + '\n  </windows>\n'
