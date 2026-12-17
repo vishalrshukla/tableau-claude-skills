@@ -184,7 +184,10 @@ def number_format(k):
         return None
     kind = (k.get("value_format") or "").lower()
     if kind == "percent":
-        return "p0.0%" if a <= 1.5 else "n#,##0.0"
+        # a ratio shows as a percentage (6,680% is a real finding, not 66.8); only a formula that already
+        # multiplies by 100 keeps a plain number
+        already = re.search(r"\*\s*100(\.0*)?\b|\b100(\.0*)?\s*\*", k.get("formula") or "")
+        return "n#,##0.0" if already else "p0.0%"
     if kind == "days":
         return "n#,##0"
     if kind == "ratio":
@@ -193,6 +196,8 @@ def number_format(k):
         if a >= size:
             body = f"#,##0{',' * commas}.{'00' if a / size < 10 else '0'}{suffix}"
             return f"n{body};-{body}"
+    if float(v).is_integer():
+        return "n#,##0"           # a count such as 6 orders, not 6.00
     return "n#,##0.00" if a < 100 else "n#,##0"
 
 
@@ -297,7 +302,7 @@ def plan_dashboard(sheets, cards_per_row=4, charts_per_row=2, max_charts=8):
     return rows
 
 
-def dashboard_xml(name, title, subtitle, rows, ds, ds_caption, filter_zones=(), deps_xml=""):
+def dashboard_xml(name, title, subtitle, rows, ds, ds_caption, filter_zones=(), deps_xml="", legends=None):
     heights = {"title": 60, "filters": 56, "card": 140, "chart": 300}
     if filter_zones:
         rows = [("filters", list(filter_zones))] + list(rows)
@@ -331,10 +336,22 @@ def dashboard_xml(name, title, subtitle, rows, ds, ds_caption, filter_zones=(), 
                          f"type-v2='layout-flow' fixed-size='{heights[kind]}' is-fixed='true'>{inner}</zone>")
             row_y += h
             continue
-        inner = "".join(
-            f"<zone h='{h}' id='{next(ids)}' w='{width}' x='{i * width}' y='{row_y}' name={qa(n)}>"
-            f"<layout-cache minheight='60' minwidth='120' type-h='scalable' type-w='scalable' />{_ZONE_STYLE}</zone>"
-            for i, n in enumerate(names))
+        # pin each zone's width: Tableau ignores equal widths in a flow container unless they are fixed
+        legends = legends or {}
+        legend_px = 190
+        px = max(120, (DASH_WIDTH - 16 - legend_px * sum(1 for n in names if n in legends)) // max(1, len(names)))
+        zones_xml = []
+        for i, n in enumerate(names):
+            zones_xml.append(
+                f"<zone h='{h}' id='{next(ids)}' w='{width}' x='{i * width}' y='{row_y}' name={qa(n)} "
+                f"fixed-size='{px}' is-fixed='true'>"
+                f"<layout-cache minheight='60' minwidth='120' type-h='scalable' type-w='scalable' />{_ZONE_STYLE}</zone>")
+            if n in legends:
+                # the colour legend of a sheet coloured by a dimension, right of the chart
+                zones_xml.append(
+                    f"<zone h='{h}' id='{next(ids)}' w='{unit(legend_px)}' x='{i * width}' y='{row_y}' name={qa(n)} "
+                    f"param={qa(legends[n])} type-v2='color' fixed-size='{legend_px}' is-fixed='true'>{_PLAIN_STYLE}</zone>")
+        inner = "".join(zones_xml)
         parts.append(f"<zone h='{h}' id='{next(ids)}' w='100000' x='0' y='{row_y}' param='horz' type-v2='layout-flow' "
                      f"fixed-size='{heights[kind]}' is-fixed='true'>{inner}</zone>")
         row_y += h
@@ -348,9 +365,10 @@ def dashboard_xml(name, title, subtitle, rows, ds, ds_caption, filter_zones=(), 
             + deps_xml + zones + f"<simple-id uuid={qa(det_uuid('dashboard', ds, name))} /></dashboard>")
 
 
-def dashboard_window_xml(name, ds, sheet_names):
+def dashboard_window_xml(name, ds, sheet_names, active=True):
     vps = "".join(f"<viewpoint name={qa(n)}><zoom type='entire-view' /></viewpoint>" for n in sheet_names)
-    return (f"    <window class='dashboard' maximized='true' name={qa(name)}><viewpoints>{vps}</viewpoints>"
+    maxed = " maximized='true'" if active else ""
+    return (f"    <window class='dashboard'{maxed} name={qa(name)}><viewpoints>{vps}</viewpoints>"
             f"<active id='-1' /><simple-id uuid={qa(det_uuid('dashboard-window', ds, name))} /></window>")
 
 

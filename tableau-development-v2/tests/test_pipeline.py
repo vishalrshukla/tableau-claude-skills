@@ -316,6 +316,8 @@ class NumberFormats(unittest.TestCase):
         # a flow KPI: the card total is 1.04 Bn but monthly marks are ~120 Mn, so Mn reads well everywhere
         self.assertIn("Mn", self.fmt(value=1.04e9, chart_max=1.2e8))
         self.assertEqual(self.fmt(value=0.101, value_format="percent"), "p0.0%")
+        self.assertEqual(self.fmt(value=66.8, value_format="percent", formula="SUM([a]) / SUM([b])"), "p0.0%")
+        self.assertEqual(self.fmt(value=10.1, value_format="percent", formula="SUM([a]) / SUM([b]) * 100"), "n#,##0.0")
         self.assertEqual(self.fmt(value=150.6, value_format="days"), "n#,##0")
         self.assertEqual(self.fmt(value=2.4, value_format="ratio"), "n#,##0.00")
         self.assertEqual(self.fmt(value=5e6, format="p0.00%"), "p0.00%")   # a percent format on the field wins
@@ -400,6 +402,78 @@ class SemanticPlanDashboard(unittest.TestCase):
         self.assertEqual({z.get("mode") for z in zones}, {"checkdropdown"})
         cap = {c.get("name"): c.get("caption") for c in self.root.find("datasources/datasource").findall("column")}
         self.assertEqual((cap["[as_of_date]"], cap["[category_name]"]), ("Reference date", "Category"))
+
+
+@unittest.skipUnless(HAVE_HYPER, "needs tableauhyperapi to build the fixture extract")
+class BrdDashboards(unittest.TestCase):
+    """--brd-dashboards: one Tableau dashboard per BRD dashboard, with only the visuals the BRD lists."""
+
+    @classmethod
+    def setUpClass(cls):
+        from brd_dashboards import build_brd_workbook
+        cls.tmp = tempfile.mkdtemp(prefix="tdev_brd_")
+        cls.model = load_datasource(fixtures.make_tdsx(cls.tmp))
+        cls.catalog = analyze.build_catalog(cls.model)
+        ok = lambda i: {"ref": i, "id": i, "name": i, "status": "ok"}  # noqa: E731
+        cls.dashboards = [
+            {"id": "D1", "name": "Overview", "purpose": "Stock value at a glance.",
+             "kpis": [ok("INV020"), ok("INV006"), {"ref": "INV099", "name": "Stock-Out Items", "status": "needs_review",
+                                                  "why": "free text"}],
+             "visuals": [{"type": "tiles", "metrics": []},
+                         {"type": "bars", "metrics": [ok("INV020")], "by": ["category_name", "warehouse_id"]},
+                         {"type": "share", "metrics": [ok("INV020")], "by": ["category_type"], "title": "Value share"},
+                         {"type": "top", "metrics": [ok("INV020")], "by": ["item_name"], "n": 3},
+                         {"type": "trend", "metrics": [ok("INV020")]}],
+             "not_built": [{"visual": "Heat map", "why": "not supported"}]},
+            {"id": "D2", "name": "Movement", "kpis": [ok("INV001")],
+             "visuals": [{"type": "time_bars", "metrics": [ok("INV001")], "color": ["warehouse_id"]}]}]
+        filters = [{"field": "[category_name]", "name": "Category", "kind": "categorical", "snapshot": False}]
+        cls.xml, cls.sheets, cls.notes = build_brd_workbook(cls.model, cls.catalog, cls.dashboards, filters, "as_of_date")
+        cls.root = etree.fromstring(cls.xml.encode("utf-8"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_validates(self):
+        res = validate_twb.validate(self.xml.encode("utf-8"))
+        self.assertTrue(res["schema_checked"])
+        self.assertEqual(res["errors"], [], res["errors"][:5])
+
+    def test_one_dashboard_per_brd_dashboard(self):
+        self.assertEqual([d.get("name") for d in self.root.findall("dashboards/dashboard")], ["D1 Overview", "D2 Movement"])
+        active = [w.get("name") for w in self.root.findall("windows/window") if w.get("maximized") == "true"]
+        self.assertEqual(active, ["D1 Overview"])
+
+    def test_only_the_listed_visuals(self):
+        kinds = sorted(s["kind"] for s in self.sheets if s["kind"] != "dashboard")
+        self.assertEqual(kinds, ["bars", "bars", "bars", "card", "card", "card", "share", "time_bars", "trend"])
+
+    def test_missing_items_are_reported_not_replaced(self):
+        joined = " | ".join(self.notes)
+        self.assertIn("Stock-Out Items", joined)
+        self.assertIn("Heat map", joined)
+        subtitle = "".join(r.text or "" for r in self.root.iter("run"))
+        self.assertIn("Not shown yet", subtitle)
+
+    def test_share_and_colour(self):
+        calc = [c for c in self.root.find("datasources/datasource").findall("column")
+                if (c.get("caption") or "").endswith("% of total")]
+        self.assertEqual(len(calc), 1)
+        self.assertIn("TOTAL(", calc[0].find("calculation").get("formula"))
+        self.assertTrue(any(e.tag == "color" for e in self.root.iter("color")))
+        legend = [z for z in self.root.iter("zone") if z.get("type-v2") == "color"]
+        self.assertEqual(len(legend), 1)                                      # colour legend beside the chart
+        self.assertTrue(legend[0].get("param").endswith("[none:warehouse_id:nk]"))
+        nn = [f for f in self.root.iter("filter") if f.get("included-values") == "non-null"]
+        self.assertTrue(nn)                                                   # no empty 'Null' bars
+        tops = [g for g in self.root.iter("groupfilter") if g.get("function") == "end"]
+        self.assertEqual([g.get("count") for g in tops], ["3"])
+
+    def test_filter_on_every_sheet(self):
+        for ws in self.root.findall("worksheets/worksheet"):
+            groups = [f.get("filter-group") for f in ws.iter("filter") if f.get("column", "").endswith("[none:category_name:nk]")]
+            self.assertEqual(groups, ["1"], ws.get("name"))
 
 
 class DataSourceProblems(unittest.TestCase):

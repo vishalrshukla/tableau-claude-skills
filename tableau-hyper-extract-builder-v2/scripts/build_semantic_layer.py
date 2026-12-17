@@ -328,7 +328,8 @@ def merge_overrides(kpis, overrides):
     for key, ov in overrides.items():
         k = by_key.get(str(key))
         if k is None:
-            k = {"id": key if not str(key).startswith("_") else None, "name": ov.get("name", key)}
+            k = {"id": key if not str(key).startswith("_") else None, "name": ov.get("name", key),
+                 "helper_key": key if str(key).startswith("_") else None}
             kpis.append(k)
         for f, v in ov.items():
             if f == "note":
@@ -413,7 +414,7 @@ class MetricBuilder:
     def build(self):
         pending = []
         for k in self.kpis:
-            rec = {"id": k.get("id"), "kpi_name": k["name"], "name": None, "dataset": None, "scope": None,
+            rec = {"id": k.get("id"), "kpi_name": k["name"], "helper_key": k.get("helper_key"), "name": None, "dataset": None, "scope": None,
                    "sql": None, "status": "needs_review", "errors": [], "notes": list(k.get("notes") or []),
                    "definition": k.get("definition"), "source_ref": k.get("source_ref"),
                    "direction": norm_direction(k.get("direction")), "group": k.get("group") or k.get("theme"),
@@ -756,11 +757,26 @@ def build(args):
         "relationships_left_out": [{"from": r["many"], "to": r["one"], "pairs": r["pairs"]} for r in skipped],
         "metrics": records,
         "filters": resolve_filters(config.get("filters") or [], datasets, graph),
+        "dashboards": resolve_dashboards(config.get("dashboards") or [], records, datasets, graph),
         "tables_missing": missing,
         "notes": graph.notes,
     }
     with open(os.path.join(args.out_dir, "semantic_plan.json"), "w", encoding="utf-8") as f:
         json.dump(plan, f, indent=2, default=str)
+    if plan["dashboards"]:
+        # the KPI summary table the BRD dashboards are built on (cross-dataset KPIs, comparisons, filters)
+        import build_kpi_mart
+        spec = build_kpi_mart.build(plan)
+        plan["kpi_mart"] = {k: v for k, v in spec.items() if k != "sql"}
+        plan["kpi_mart"]["view"] = prefix + "kpi_mart"
+        with open(os.path.join(args.out_dir, f"{name}_kpi_mart.sql"), "w", encoding="utf-8") as f:
+            f.write(f"-- KPI summary table for '{name}' ({dialect}): one row per dataset x month x dimension "
+                    f"attributes the dashboards use.\n{spec['sql']};\n")
+        with open(os.path.join(args.out_dir, f"{name}_semantic_views.sql"), "a", encoding="utf-8") as f:
+            f.write("\n-- KPI summary table for the BRD dashboards\n" + _one_view(qualify(views_schema, prefix + "kpi_mart", dialect), spec["sql"], dialect,
+                                        quote_ident(prefix + "kpi_mart", dialect)))
+        with open(os.path.join(args.out_dir, "semantic_plan.json"), "w", encoding="utf-8") as f:
+            json.dump(plan, f, indent=2, default=str)
     write_report(os.path.join(args.out_dir, "KPI_semantic_report.md"), plan)
     return plan
 
@@ -787,6 +803,67 @@ def resolve_filters(entries, datasets, graph):
             graph.notes.append(f"filter '{label}': no fact table reaches {t}; left out")
             continue
         out.append({"label": label, "kind": kind, "time": False, "stars": stars})
+    return out
+
+
+VISUAL_TYPES = {
+    "tiles": "a KPI tile (card) for each of the dashboard's KPIs",
+    "bars": "one bar chart per metric x 'by' dimension, sorted high to low",
+    "share": "bars of each member's % of the total (only for additive metrics)",
+    "top": "the top 'n' members of a dimension by a metric",
+    "trend": "monthly trend of each metric (month-end values for snapshot data)",
+    "time_bars": "monthly bars of a metric split (coloured) by a dimension, e.g. inflow vs outflow by type",
+}
+
+
+def resolve_dashboards(entries, records, datasets, graph):
+    """The BRD's dashboards (semantic_config.json "dashboards", written from the BRD). Each visual names metrics
+    (KPI id, KPI name or metric name; helper metrics too) and dimensions ("table.column"). Unknown names and KPIs
+    that are not in the model are kept with a reason, so the dashboard can say what is missing."""
+    def key(x):
+        return re.sub(r"[^a-z0-9]+", "", str(x or "").lower())
+    index = {}
+    for r in records:
+        for k in (r.get("id"), r.get("kpi_name"), r.get("name"), r.get("helper_key")):
+            if k:
+                index[key(k)] = r
+
+    def metric(ref):
+        r = index.get(key(ref))
+        if r is None:
+            return {"ref": ref, "metric": None, "name": str(ref), "status": "unknown",
+                    "why": "not a KPI or metric of the model"}
+        why = "; ".join(r.get("errors") or []) if r["status"] != "ok" else None
+        return {"ref": ref, "metric": r["name"] if r["status"] == "ok" else None, "id": r.get("id"),
+                "name": r["kpi_name"], "status": r["status"], "why": why}
+
+    out = []
+    for d in entries:
+        dash = {k: d.get(k) for k in ("id", "name", "purpose", "audience", "brd_ref")}
+        dash["kpis"] = [metric(k) for k in d.get("kpis") or []]
+        dash["filters"] = d.get("filters", "all")
+        dash["not_built"] = list(d.get("not_built") or [])
+        dash["visuals"] = []
+        for v in d.get("visuals") or []:
+            t = v.get("type")
+            if t not in VISUAL_TYPES:
+                dash["not_built"].append({"visual": v.get("title") or str(t), "why": f"visual type '{t}' is not supported"})
+                continue
+            vv = {"type": t, "title": v.get("title"), "n": v.get("n"),
+                  "metrics": [metric(m) for m in (v.get("metrics") or ([] if t == "tiles" else []))]}
+            for k in ("by", "color"):
+                refs = v.get(k) or []
+                refs = [refs] if isinstance(refs, str) else refs
+                ok = []
+                for ref in refs:
+                    t2, _, c2 = str(ref).partition(".")
+                    if t2 in datasets and datasets[t2].has(c2):
+                        ok.append(ref)
+                    else:
+                        dash["not_built"].append({"visual": v.get("title") or t, "why": f"{ref} is not a column of the tables in scope"})
+                vv[k] = ok
+            dash["visuals"].append(vv)
+        out.append(dash)
     return out
 
 
@@ -853,6 +930,14 @@ def views_sql(name, dialect, vschema, prefix, selects):
         else:
             out.append(f"CREATE OR REPLACE VIEW {target} AS\n{s};\n")
     return "\n".join(out)
+
+
+def _one_view(target, select, dialect, bare_name):
+    if dialect == "sqlserver":
+        return f"CREATE OR ALTER VIEW {target} AS\n{select};\nGO\n"
+    if dialect == "sqlite":
+        return f"DROP VIEW IF EXISTS {bare_name};\nCREATE VIEW {bare_name} AS\n{select};\n"
+    return f"CREATE OR REPLACE VIEW {target} AS\n{select};\n"
 
 
 def write_report(path, plan):

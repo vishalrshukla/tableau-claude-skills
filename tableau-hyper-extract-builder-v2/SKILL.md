@@ -175,6 +175,45 @@ combine it. For example, `"_USAGE_12M": {"name": ..., "sql_expression": ..., "da
 - Keep the BRD's wording as the `label`. The dashboard shows it as the filter's title.
 - A term with no matching column is left out with a note. Tell the user which ones.
 
+**`dashboards`** -- the dashboards the BRD defines, e.g. a "Dashboards" section with one table per
+dashboard. Build **only what the BRD lists**; never add an analysis it doesn't ask for. Per dashboard:
+- `id`, `name`, `purpose`, the BRD's `kpis` (ids as written), and `visuals` taken from its "Visuals"
+  line.
+- **`tiles`:** a KPI card per dashboard KPI.
+- **`bars`:** `"metrics"` × `"by"`, e.g. "value by category type, plant and warehouse".
+- **`share`:** % of total, e.g. "ABC value share".
+- **`top`:** `"n"`, e.g. "top 10 items by value".
+- **`trend`:** monthly, e.g. "month-on-month trend", "accuracy trend".
+- **`time_bars`:** monthly bars coloured by a dimension, e.g. "inflow vs outflow by month and
+  transaction type".
+
+Dimensions are written as `"table.column"`. Metrics are KPI ids, or helper metrics from
+`overrides.json` such as a signed quantity for inflow vs outflow. A visual the vocabulary can't
+express (status matrix, calendar, heat map, item table) goes in `"not_built"` with the reason. It is
+then shown on the dashboard as "Not shown yet", never replaced by something else.
+
+```json
+"dashboards": [{"id": "D1", "name": "...", "purpose": "...", "kpis": ["K-01", "K-02"],
+  "visuals": [{"type": "tiles"},
+              {"type": "bars", "title": "Value by region", "metrics": ["K-02"], "by": ["customer.region"]},
+              {"type": "share", "metrics": ["K-02"], "by": ["product.abc_class"]},
+              {"type": "top", "metrics": ["K-02"], "by": ["product.product_name"], "n": 10},
+              {"type": "trend", "metrics": ["K-02"]}],
+  "not_built": [{"visual": "Heat map", "why": "..."}]}]
+```
+
+When dashboards are defined, the semantic layer also produces the **KPI summary table**
+(`<name>_kpi_mart.sql`, the view `v_kpi_mart`, and `kpi_mart` in the plan). It is one table:
+- **Rows:** one per dataset × month × the dimension columns the dashboards and filters use.
+- **Columns:** every KPI split into additive parts (sums, counts). A distinct count carries its key
+  column instead.
+
+Tableau rebuilds each KPI from its parts. So KPIs from different fact tables, including cross-fact
+ratios such as turnover, DIO, scrap rate and accuracy, sit on one data source, and the filters work
+on all of them. Snapshot KPIs read the latest month-end in view: overall on a card, per month on a
+trend. A KPI with MEDIAN or a distinct count of an expression can't be split; it is listed under
+`kpi_mart.left_out`.
+
 Derived columns hold business rules that a KPI would otherwise repeat: rolling-window flags, type
 flags, totals of parts. `sql_raw` is for subqueries. `{table}` is the dataset's own table, fully
 qualified. `{base}` is its alias in the SELECT.
@@ -262,6 +301,11 @@ They also write:
 - `kpi_values.json` beside each data source: today's value of each KPI, measured with aggregate SQL. The
   workbook uses it to show numbers in K / Mn / Bn and percentages. Skip it with `--no-values`.
 - `datasources.json`: a summary of all the data sources.
+- `kpi_mart/` **when the plan has dashboards**: the KPI summary table as its own data source. It is
+  `v_kpi_mart` in views mode, a `.hyper` in Hyper mode, every KPI is a calculated field, and its
+  `semantic_plan.json` points the dashboards and filters at the summary table's columns. Build only
+  this one with `--facts kpi_mart`. Over a slow link it is the slow part: the demo's 133k rows took
+  about 20 minutes.
 
 What goes into each star:
 - The calculated fields are the star's own KPIs, translated from the metric SQL. Model metrics whose
@@ -308,9 +352,12 @@ Don't publish anything and don't build the artifact pages. Hand off to `tableau-
 - `semantic_plan.json`
 - the Ossie YAML
 
-That skill reads the KPI definitions, directions and snapshot fields from them, plus the BRD
-filters and `kpi_values.json`. It then builds the workbook, with the filters across the whole
-dashboard and numbers in K / Mn / Bn.
+When the BRD defines dashboards, run tableau-development-v2's
+`build_workbook.py --datasource <out>/kpi_mart/<name>_kpi_mart.tdsx --brd-dashboards`. It builds one
+Tableau dashboard per BRD dashboard, with exactly the KPIs, visuals and filters the BRD lists, and
+reports what can't be shown yet. Otherwise that skill reads the KPI definitions, directions and
+snapshot fields, plus the BRD filters and `kpi_values.json`, from a star data source. Either way,
+filters cover the whole dashboard and numbers show in K / Mn / Bn.
 
 ## Rules
 

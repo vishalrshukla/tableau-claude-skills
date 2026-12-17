@@ -189,6 +189,7 @@ def read_paged(env, dialect, sql, pk, label, size, retries=3):
             print(f"    {label}: {n:,} rows ({time.time() - t0:.0f}s)", file=sys.stderr)
             if len(df) < size:
                 break
+        parts = [p for p in parts if not p.empty]
         return pd.concat(parts, ignore_index=True) if parts else fetch(sql, None)
     finally:
         if conn[0] is not None:
@@ -327,6 +328,130 @@ def build_star(plan, fact, args, source, overrides_doc):
             "kpis_total": len(kpis_doc["kpis"]), "skipped": skipped, "log": log}
 
 
+def mart_plan(plan, spec):
+    """The semantic plan as the dashboards see it on the KPI summary table: filters and visual dimensions point
+    at the summary table's own columns, and no dataset is a snapshot (the KPI formulas handle that)."""
+    import copy
+    p = copy.deepcopy(plan)
+    col = {(d["table"], d["column"]): d["name"] for d in spec["dimensions"]}
+    filters = []
+    for f in plan.get("filters", []):
+        if f.get("time"):
+            target = {"table": "kpi_mart", "column": "period", "snapshot": False}
+        else:
+            st = next(iter(f["stars"].values()))
+            name = col.get((st["table"], st["column"]))
+            if not name:
+                continue
+            target = {"table": "kpi_mart", "column": name}
+        filters.append({**f, "stars": {"kpi_mart": target}})
+    p["filters"] = filters
+    for d in p.get("dashboards", []):
+        for v in d.get("visuals", []):
+            for k in ("by", "color"):
+                v[k] = [col.get(tuple(r.split(".", 1)), r) for r in v.get(k) or []]
+    p["datasets"] = [{"name": "kpi_mart", "time_field": "period", "snapshot": False}]
+    p["kpi_mart"] = {k: v for k, v in spec.items() if k != "sql"}
+    return p
+
+
+def build_mart(plan, args, source):
+    """The KPI summary table as one data source (no joins): every KPI as a calculated field over the part columns."""
+    import hashlib
+    import build_kpi_mart
+    spec = build_kpi_mart.build(plan)
+    name = f"{plan['name']}_kpi_mart"
+    folder = os.path.join(args.out_dir, "kpi_mart")
+    os.makedirs(folder, exist_ok=True)
+    tds_base = os.path.join(folder, name + "_base.tds")
+    tds_final = os.path.join(folder, name + ".tds")
+    log = [f"Data source {name} ({args.mode} mode): KPI summary table, {len(spec['kpis'])} KPIs"]
+    meta = [{"name": "fact", "original_name": "fact", "tableau_datatype": "string", "role": "dimension", "type": "nominal"},
+            {"name": "period", "original_name": "period", "tableau_datatype": "date", "role": "dimension", "type": "ordinal"}]
+    meta += [{"name": d["name"], "original_name": d["name"], "tableau_datatype": "string", "role": "dimension",
+              "type": "nominal"} for d in spec["dimensions"]]
+    meta += [{"name": c, "original_name": c, "tableau_datatype": "string", "role": "dimension", "type": "nominal"}
+             for c in spec.get("key_columns", [])]
+    meta += [{"name": c, "original_name": c, "tableau_datatype": "real", "role": "measure", "type": "quantitative"}
+             for c in spec["part_columns"]]
+    hyper_path = None
+    if args.mode == "views":
+        if source["source_type"] != "database":
+            raise ValueError("views mode needs a database source; use --mode hyper for files")
+        db_type, cfg = source["db_type"], source["cfg"]
+        conn_id = f"{db_type}." + uuid.uuid4().hex[:8]
+        vs = plan["views_schema"]
+        view = plan.get("view_prefix", "v_") + "kpi_mart"
+        ref = f"[{vs}].[{view}]" if vs else f"[{view}]"
+        relation = f"<relation connection='{conn_id}' name='kpi_mart' table={build_tds.esc(ref)} type='table' />"
+        attrs = db_connect.public_connection_attrs(db_type, cfg)
+        attr_xml = " ".join(f"{k}={build_tds.esc(v)}" for k, v in attrs.items())
+        named = (f"<named-connection name='{conn_id}' caption={build_tds.esc(attrs.get('dbname') or db_type)}>"
+                 f"<connection authentication='sql' class={build_tds.esc(db_type)} {attr_xml} /></named-connection>")
+        build_tds._assemble_tds(name, named, relation, meta, tds_base)
+    else:
+        import build_hyper
+        import build_log
+        hyper_path = os.path.join(folder, name + ".hyper")
+        tmp = tempfile.mkdtemp()
+        order = ", ".join(["fact", "period"] + [d["name"] for d in spec["dimensions"]] + spec.get("key_columns", []))
+        if source["source_type"] == "database":
+            numbered = f"SELECT ROW_NUMBER() OVER (ORDER BY {order}) AS mart_row, m.* FROM ({spec['sql']}) m"
+            df = read_paged(args.env, plan["dialect"], numbered, ["mart_row"], "kpi_mart", args.page_size)
+            df = df.drop(columns=["mart_row"])
+        else:
+            files_dir = source.get("files_dir") or os.path.dirname(os.path.abspath(args.env))
+            df = files_select(plan, files_dir, spec["sql"])
+        p = os.path.join(tmp, "kpi_mart.pkl")
+        df.to_pickle(p)
+        blog = build_log.BuildLog()
+        schema_out = build_hyper.build({"kpi_mart": {"file": p}}, hyper_path, blog)
+        shutil.rmtree(tmp, ignore_errors=True)
+        if "kpi_mart" not in schema_out:
+            why = next((r["message"] for r in blog.tables if r.get("message")), "see the build log")
+            raise ValueError(f"the KPI summary table was not written to the extract: {why}")
+        log.append(f"  extract kpi_mart: {schema_out['kpi_mart']['row_count']:,} rows")
+        build_tds.build_tds(hyper_path, None, "kpi_mart", tds_base)
+    calcs = []
+    for k in spec["kpis"]:
+        digits = str(int(hashlib.sha1(("kpi_mart|" + k["metric"]).encode()).hexdigest(), 16))[:16]
+        calcs.append({"kind": "kpi", "id": k["id"], "name": k["name"], "internal_name": f"Calculation_{digits}",
+                      "formula": k["formula"], "datatype": "real", "role": "measure", "type": "quantitative",
+                      "definition": k.get("definition"), "status": "ok", "notes": [], "errors": []})
+    calcs_path = os.path.join(folder, "calcs.json")
+    with open(calcs_path, "w", encoding="utf-8") as f:
+        json.dump({"source": "kpi_mart", "calcs": calcs}, f, indent=2)
+    code, out = run(["inject_calcs.py", "--tds", tds_base, "--calcs", calcs_path, "-o", tds_final])
+    if code != 0:
+        raise ValueError(f"inject_calcs failed: {out[-800:]}")
+    os.remove(tds_base)
+    log.append(f"  KPI calculated fields: {len(calcs)}")
+    for x in spec["left_out"]:
+        log.append(f"  not in the summary table: {x['name']} -- {x['why']}")
+    tdsx = os.path.splitext(tds_final)[0] + ".tdsx"
+    if hyper_path:
+        build_tdsx.package_with_hyper(tds_final, hyper_path, tdsx)
+    else:
+        build_tdsx.package_tds_only(tds_final, tdsx)
+    with open(os.path.join(folder, "semantic_plan.json"), "w", encoding="utf-8") as f:
+        json.dump(mart_plan(plan, spec), f, indent=2, default=str)
+    if not args.no_values:
+        try:
+            import build_kpi_snapshot
+            vals = build_kpi_snapshot.kpi_values(plan, args.env, [k["metric"] for k in spec["kpis"]])
+            rows = [{"id": k["id"], "name": k["name"], **vals[k["metric"]]} for k in spec["kpis"] if k["metric"] in vals]
+            with open(os.path.join(folder, "kpi_values.json"), "w", encoding="utf-8") as f:
+                json.dump({"kpi_values": rows}, f, indent=2, default=str)
+            log.append(f"  KPI values for number formats: {len(rows)} of {len(spec['kpis'])}")
+        except Exception as e:  # noqa: BLE001
+            log.append(f"  KPI values not computed ({str(e).splitlines()[0][:150]})")
+    log.append(f"  written {tdsx}")
+    with open(os.path.join(folder, name + ".log.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(log) + "\n")
+    return {"fact": "kpi_mart", "tdsx": tdsx, "tds": tds_final, "hyper": hyper_path, "kpis_ok": len(calcs),
+            "kpis_total": len(calcs), "skipped": [(x["name"], x["why"]) for x in spec["left_out"]], "log": log}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", required=True)
@@ -349,11 +474,14 @@ def main():
         with open(args.overrides, encoding="utf-8") as f:
             overrides_doc = json.load(f)
     source = load_source.load_source_config(args.env)
-    facts = args.facts.split(",") if args.facts else list(plan["stars"])
+    facts = args.facts.split(",") if args.facts else list(plan["stars"]) + (["kpi_mart"] if plan.get("kpi_mart") else [])
     results, failed = [], []
     for fact in facts:
         try:
-            res = build_star(plan, fact.strip(), args, source, overrides_doc)
+            if fact.strip() == "kpi_mart":
+                res = build_mart(plan, args, source)
+            else:
+                res = build_star(plan, fact.strip(), args, source, overrides_doc)
             results.append(res)
             print("\n".join(res["log"]))
         except Exception as e:  # noqa: BLE001 - one star failing should not stop the others

@@ -32,7 +32,25 @@ Build **one workbook per star**. A workbook here holds one data source.
 balances. They are listed in that skill's data-source log and in the semantic model. Tell the user
 they need a blend or a workbook on two data sources. That second kind of workbook isn't built here.
 
-When the user asked for a dashboard, follow these steps:
+**Dashboards the BRD defines (preferred when the plan has them).** Run:
+
+```
+python scripts/build_workbook.py --datasource <datasources>/kpi_mart/<name>_kpi_mart.tdsx --brd-dashboards
+```
+
+It builds one Tableau dashboard per BRD dashboard from the plan's `dashboards`, on the KPI summary data
+source, which holds every KPI including cross-fact ratios. Each dashboard has:
+- the title and the BRD's purpose;
+- the BRD's filters;
+- a KPI tile per BRD KPI;
+- the BRD's visuals: bars by dimension, % share of total, top N, monthly trend, and monthly bars
+  coloured by a dimension.
+
+**Build nothing the BRD doesn't list.** KPIs that aren't in the semantic model yet, and visuals that
+can't be built (status matrix, calendar, heat map), are listed on the dashboard as "Not shown yet" and
+in the build report. Tell the user which they are.
+
+When the user asked for a dashboard and the plan has no BRD dashboards, follow these steps:
 1. Run Task 1 for each star.
 2. Let the user choose.
 3. Build each workbook with `--dashboard`.
